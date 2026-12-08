@@ -51,6 +51,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import app.tune.playback.PlayerConnection
+import app.tune.ui.YouTubeLoginScreen
 import app.tune.ui.Accents
 import app.tune.ui.MoodScreen
 import app.tune.ui.GridScreen
@@ -157,6 +158,7 @@ private fun TuneRoot(accent: Color, onAccent: (Color) -> Unit) {
                 page { MoodScreen(a.getString("params")!!, a.getString("title")!!, a.getString("color")!!.toLong()) }
             }
             composable("settings") { page { SettingsScreen(accent, onAccent) } }
+            composable("ytlogin") { YouTubeLoginScreen() }
             composable("settings/{cat}") { page { SettingsCategoryScreen(it.arguments?.getString("cat")!!, accent, onAccent) } }
         }
 

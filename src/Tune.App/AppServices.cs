@@ -25,4 +25,5 @@ public sealed record AppServices(
     Tune.Core.Offline.SmartDownloads Smart,
     AppUpdater Updater,
     Tune.Core.Sync.AccountSync? Account,
-    MoodsCatalog Moods);
+    MoodsCatalog Moods,
+    Tune.Core.YtMusic.YtAccount YouTube);

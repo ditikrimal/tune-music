@@ -41,6 +41,9 @@ public interface IYtMusic
 {
     Task<SearchResults> SearchAsync(string query, CancellationToken ct = default);
     Task<IReadOnlyList<Shelf>> GetHomeAsync(CancellationToken ct = default);
+
+    /// <summary>Signed in to YouTube Music: <see cref="GetHomeAsync"/> is the user's own Home.</summary>
+    bool SignedIn => false;
     Task<IReadOnlyList<Track>> GetRadioAsync(string videoId, CancellationToken ct = default);
 
     /// <summary>A song's radio with its tuner chips, continuation and Related id; <paramref name="tuning"/> picks a chip.</summary>

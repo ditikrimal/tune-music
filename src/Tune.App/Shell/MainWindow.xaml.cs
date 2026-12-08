@@ -239,6 +239,33 @@ public partial class MainWindow : Window
         Root.Margin = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0);
         MaxButton.Content = WindowState == WindowState.Maximized ? "" : "";
         App.SyncUpdates();
+        RefreshHover();
+    }
+
+    /// <summary>
+    /// WPF keeps a button "hovered" when the window vanishes or moves under a still mouse (minimize, maximize, restore
+    /// from the taskbar, the mini-player), so the caption buttons stayed lit. Re-checking what's under the mouse once
+    /// the window has settled clears that.
+    /// </summary>
+    private void RefreshHover() =>
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, Mouse.Synchronize);
+
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        RefreshHover();
+    }
+
+    protected override void OnDeactivated(EventArgs e)
+    {
+        base.OnDeactivated(e);
+        RefreshHover();
+    }
+
+    protected override void OnMouseLeave(MouseEventArgs e)
+    {
+        base.OnMouseLeave(e);
+        RefreshHover();
     }
 
     /// <summary>Set by the mini-player so position updates keep flowing while the main window is minimised.</summary>

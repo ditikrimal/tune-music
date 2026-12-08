@@ -72,6 +72,19 @@ public static class HomeLayout
     public static string Format(IEnumerable<HomeSectionState> layout) =>
         string.Join(',', layout.Select(s => (s.Visible ? "" : "-") + s.Section.ToString().ToLowerInvariant()));
 
+    /// <summary>
+    /// Signed in to YouTube Music, Home works like YouTube's: the speed dial (fed by YouTube, see
+    /// <see cref="FeedBuilder"/>), then YouTube's own rows in YouTube's order, then Tune's "Keep the vibe going".
+    /// Tune's own versions of rows YouTube already has (quick picks, forgotten favourites, mixes…) step aside.
+    /// Hiding the speed dial, YouTube's rows or the vibe row in Settings still works.
+    /// </summary>
+    public static IReadOnlyList<HomeSectionState> Effective(IReadOnlyList<HomeSectionState> layout, bool ytSignedIn)
+    {
+        if (!ytSignedIn) return layout;
+        HomeSectionState Of(HomeSection s) => layout.FirstOrDefault(x => x.Section == s) ?? new(s, true);
+        return [Of(HomeSection.SpeedDial), Of(HomeSection.Discovery), Of(HomeSection.Vibe)];
+    }
+
     public static IReadOnlyList<HomeSectionState> Load(LibraryStore lib) => Parse(lib.GetSetting(Key));
 
     public static void Save(LibraryStore lib, IEnumerable<HomeSectionState> layout) => lib.SetSetting(Key, Format(layout));

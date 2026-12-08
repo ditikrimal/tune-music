@@ -100,7 +100,11 @@ fun HomeScreen() {
     // pins or the Home layout changed (here, in Settings, or synced from another device): rebuild
     val homeChanged = app.homeChanged
     val homeSynced by app.graph.library.homeSynced.collectAsState()
-    LaunchedEffect(homeChanged, homeSynced) { if ((homeChanged > 0 || homeSynced > 0) && online) vm.load(force = true) { app.graph.feed.build() } }
+    // signed in or out of YouTube Music: Home switches between YouTube's and Tune's own
+    val ytVersion by app.graph.youtube.version.collectAsState()
+    LaunchedEffect(homeChanged, homeSynced, ytVersion) {
+        if ((homeChanged > 0 || homeSynced > 0 || ytVersion > 0) && online) vm.load(force = true) { app.graph.feed.build() }
+    }
 
     // pull down to rebuild Home from what you've been playing (and fresh YouTube Music rows)
     @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)

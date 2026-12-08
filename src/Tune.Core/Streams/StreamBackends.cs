@@ -22,13 +22,17 @@ public sealed class YtDlpExeBackend(ToolManager tools, IProcessRunner runner) : 
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(45);
 
-    public async Task<ExtractedStream> ExtractAsync(string videoId, CancellationToken ct)
+    public Task<ExtractedStream> ExtractAsync(string videoId, CancellationToken ct) => ExtractAsync(videoId, [], ct);
+
+    /// <param name="extra">More yt-dlp options (the signed-in lookup adds --cookies).</param>
+    public async Task<ExtractedStream> ExtractAsync(string videoId, IReadOnlyList<string> extra, CancellationToken ct)
     {
         string[] args =
         [
             "-f", "bestaudio", "--no-playlist", "--no-warnings", "--no-progress", "--ignore-config",
             "--js-runtimes", "deno:" + tools.DenoPath,
             "--print", "%(available_at|0)s", "--print", "%(url)s",
+            .. extra,
             "https://music.youtube.com/watch?v=" + videoId,
         ];
         var (exit, stdout, stderr) = await runner.RunAsync(tools.YtDlpPath, args, Timeout, ct).ConfigureAwait(false);
@@ -40,7 +44,7 @@ public sealed class YtDlpExeBackend(ToolManager tools, IProcessRunner runner) : 
         if (line is null || !Uri.TryCreate(line, UriKind.Absolute, out var url))
             throw new StreamResolveException(videoId, "yt-dlp returned no stream URL");
         var availableAt = lines.Select(l => long.TryParse(l, out var t) ? t : 0).FirstOrDefault(t => t > 0);
-        return new ExtractedStream(url, availableAt);
+        return new ExtractedStream(url, availableAt, extra.Count > 0 ? "signed" : "exe");
     }
 
     private static string? LastError(string stderr)

@@ -156,6 +156,7 @@ private fun ProfileCard(onDismiss: () -> Unit) {
                     }
                     MenuRow(Ico.Sync, "Sync now") { scope.launch { account.syncNow() } }
                 }
+                YouTubeRow(onDismiss)
                 MenuRow(Ico.Settings, "Settings") { onDismiss(); app.nav.navigate("settings") }
                 MenuRow(Ico.Download, "Downloads") { onDismiss(); app.nav.navigate("downloads") }
                 if (state?.signedIn == true)
@@ -166,6 +167,43 @@ private fun ProfileCard(onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+/** YouTube Music sign-in (separate from the Tune account): your own Home, mixes and radio; plays go to your YouTube history. */
+@Composable
+private fun YouTubeRow(onDismiss: () -> Unit) {
+    val app = LocalApp.current
+    val c = LocalTune.current
+    val yt = app.graph.youtube
+    yt.version.collectAsState().value // recompose on sign-in / sign-out
+    val s = yt.session
+    var confirm by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clickable {
+        if (s == null) { onDismiss(); app.nav.navigate("ytlogin") } else confirm = true
+    }.padding(start = 22.dp, end = 18.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(30.dp).clip(CircleShape).background(c.base), contentAlignment = Alignment.Center) {
+            if (s?.photoUrl != null) AsyncImage(s.photoUrl, "YouTube account", Modifier.fillMaxSize().clip(CircleShape))
+            else Icon(Ico.Radio, null, tint = c.text, modifier = Modifier.size(18.dp))
+        }
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Text(if (s == null) "Sign in to YouTube Music" else s.name ?: "YouTube Music", style = Type.body, color = c.text,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (s == null) "Your own Home, mixes and radio" else (s.handle?.let { "$it · " } ?: "") + "Home and radio are yours",
+                style = Type.caption, color = c.subtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (s != null) Text("Sign out", style = Type.caption, color = c.accentText)
+    }
+    if (confirm) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("Sign out of YouTube Music?") },
+        text = { Text("Home goes back to Tune's picks. Your library stays.") },
+        confirmButton = { androidx.compose.material3.TextButton({
+            confirm = false
+            yt.signOut(); forgetYouTubeBrowser()
+            app.graph.toast("Signed out of YouTube Music")
+        }) { Text("Sign out") } },
+        dismissButton = { androidx.compose.material3.TextButton({ confirm = false }) { Text("Cancel") } },
+    )
 }
 
 @Composable

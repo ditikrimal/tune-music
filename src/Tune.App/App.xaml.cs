@@ -138,6 +138,7 @@ public partial class App : Application
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             AutomaticDecompression = DecompressionMethods.All,
+            UseCookies = false, // the YouTube Music sign-in sends its own cookies; nothing else should stick
         }) { Timeout = TimeSpan.FromSeconds(30) };
         // tool downloads can take many minutes on slow links: no overall timeout
         var toolsHttp = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
@@ -147,6 +148,8 @@ public partial class App : Application
         var runner = new ProcessRunner();
         var innerTube = new InnerTubeClient(http);
         var api = new YtMusicApi(innerTube);
+        // YouTube Music sign-in (optional): your Home, radios and up-next; plays are reported back to YouTube
+        var ytAccount = new YtAccount(innerTube, new YtSessionFile(Path.Combine(dataDir, "yt-session.dat")));
         var lyricsHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
         lyricsHttp.DefaultRequestHeaders.UserAgent.ParseAdd("Tune/1.0");
         var lyrics = new Tune.Core.Lyrics.LyricsService(innerTube, new Tune.Core.Lyrics.LrcLibClient(lyricsHttp),
@@ -154,7 +157,11 @@ public partial class App : Application
         var tools = new ToolManager(Path.Combine(dataDir, "tools"), toolsHttp, runner, _library, clock, ToolManifest.Load());
         // fast path: one long-lived Python worker with yt-dlp loaded; yt-dlp.exe per song is the fallback
         _python = ToolManager.FindPython(Environment.GetEnvironmentVariable("PATH"), File.Exists);
-        var backend = new FallbackBackend(() => _worker, new YtDlpExeBackend(tools, runner));
+        var exe = new YtDlpExeBackend(tools, runner);
+        // signed out first; on "confirm you're not a bot" the YouTube Music sign-in looks the song up (Metrolist's order)
+        var ytBlock = new YouTubeBlock(clock);
+        var backend = new BotCheckGuard(new FallbackBackend(() => _worker, exe), exe.ExtractAsync,
+            () => ytAccount.Session, ytAccount.Refresh, ytBlock, Path.Combine(dataDir, "tmp"), clock);
         var resolver = new StreamResolver(backend, clock, store: _library);
         var prefetcher = new StreamPrefetcher(resolver, maxConcurrent: 3);
         _player = new MpvPlayer { Normalize = _library.GetSetting("audio.normalize") == "1" };
@@ -183,6 +190,8 @@ public partial class App : Application
                 return target;
             });
         art.LocalFallback = _downloads.ArtFor;
+        _downloads.Paused = () => ytBlock.Active; // don't keep knocking while YouTube is suspicious
+        _downloads.Gap = () => TimeSpan.FromSeconds(4 + Random.Shared.NextDouble() * 5);
         art.IsOffline = () => !_network.IsOnline;
         // streaming cache: songs played online are kept for offline (downloads are separate and never touched)
         var downloads = _downloads;
@@ -196,13 +205,17 @@ public partial class App : Application
         var playback = new PlaybackService(new PlayQueue(), resolver, _player, _library, sponsorBlock, api,
             ct => tools.UpdateYtDlpIfDueAsync(force: true, ct), clock, offline, vibe);
         Task.Run(art.Trim);
+        playback.Played += (track, heard, length) =>
+        {
+            if (ytAccount.IsSignedIn) _ = Task.Run(() => ytAccount.ReportPlayAsync(track.VideoId, heard, length));
+        };
 
         var updater = new AppUpdater(toolsHttp, dataDir);
         _account = LoadSyncConfig() is { } syncConfig
             ? new Tune.Core.Sync.AccountSync(_library, new HttpClient { Timeout = TimeSpan.FromSeconds(30) }, syncConfig)
             : null;
         Services = new AppServices(_library, api, playback, new FeedBuilder(_library, api, clock, vibe), tools, art, clock, dataDir, prefetcher, lyrics,
-            _downloads, _network, _cache, offline, smart, updater, _account, new MoodsCatalog(api, _library, clock));
+            _downloads, _network, _cache, offline, smart, updater, _account, new MoodsCatalog(api, _library, clock), ytAccount);
         _downloads.Start();
         _cache.Start();
         _network.Start();
@@ -222,6 +235,10 @@ public partial class App : Application
         _library.SyncApplied += () => Dispatcher.BeginInvoke(Shell.OnSyncApplied);
         _account?.Start();
         Shell.RefreshAccount();
+        ytAccount.Changed += () => Dispatcher.BeginInvoke(Shell.OnYouTubeChanged);
+        ytBlock.Started += () => Dispatcher.BeginInvoke(() => Shell.ShowToast(ytAccount.IsSignedIn
+            ? "YouTube wants a bot check. Using your YouTube sign-in for now."
+            : "YouTube is blocking new songs for now. Sign in to YouTube Music to keep playing."));
         MainWin.Activated += (_, _) => _account?.SyncSoon(); // back in Tune: catch up with the phone
         _tray = new TrayIcon(Shell, ShowMain, ToggleMini, () => _mini?.IsVisible == true, Quit);
 

@@ -1263,6 +1263,35 @@
                     </DockPanel>
                 </Border>
 
+                <!-- YouTube Music sign-in: your own Home, mixes and radio; plays go to your YouTube history -->
+                <Border CornerRadius="22" Background="{DynamicResource CardBrush}" Padding="24,18" Margin="0,12,0,0">
+                    <DockPanel>
+                        <Grid Width="52" Height="52" DockPanel.Dock="Left">
+                            <Ellipse Fill="#14FFFFFF" />
+                            <TextBlock Text="&#xE93C;" FontFamily="{StaticResource IconFont}" FontSize="22" Foreground="{DynamicResource SubtleTextBrush}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Ellipse Visibility="{Binding Shell.YouTubePhoto, Converter={StaticResource NullToVis}}">
+                                <Ellipse.Fill>
+                                    <ImageBrush ImageSource="{Binding Shell.YouTubePhoto, TargetNullValue={x:Null}}" Stretch="UniformToFill" />
+                                </Ellipse.Fill>
+                            </Ellipse>
+                        </Grid>
+                        <Button DockPanel.Dock="Right" VerticalAlignment="Center" Content="Sign out" Command="{Binding Shell.DisconnectYouTubeCommand}"
+                                AutomationProperties.Name="Sign out of YouTube Music"
+                                Visibility="{Binding Shell.YouTubeSignedIn, Converter={StaticResource BoolToVis}}" />
+                        <Grid DockPanel.Dock="Right" VerticalAlignment="Center" Visibility="{Binding Shell.YouTubeSignedOut, Converter={StaticResource BoolToVis}}">
+                            <Button Style="{StaticResource HeaderPill}" Content="Sign in to YouTube Music" Command="{Binding Shell.ConnectYouTubeCommand}"
+                                    AutomationProperties.Name="Sign in to YouTube Music"
+                                    Visibility="{Binding Shell.IsConnectingYouTube, Converter={x:Static sh:InverseBoolToVisConverter.Instance}}" />
+                            <p:TuneLoader Visibility="{Binding Shell.IsConnectingYouTube, Converter={StaticResource BoolToVis}}" HorizontalAlignment="Center" />
+                        </Grid>
+                        <StackPanel VerticalAlignment="Center" Margin="18,0,16,0">
+                            <TextBlock Text="{Binding Shell.YouTubeTitle}" Style="{StaticResource Title1}" FontSize="19" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding Shell.YouTubeStatus}" Style="{StaticResource Subtle}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+
                 <!-- settings: categories on the left, the chosen one on the right -->
                 <Grid Margin="0,28,0,0">
                     <Grid.ColumnDefinitions>

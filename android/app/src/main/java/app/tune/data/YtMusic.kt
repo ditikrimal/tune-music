@@ -1,5 +1,6 @@
 package app.tune.data
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -59,33 +60,79 @@ fun Any?.find(key: String): JSONObject? {
 
 // ======================= InnerTube client =======================
 
-/** Anonymous client for YouTube Music's internal API (no login). */
+/**
+ * Client for YouTube Music's internal API. Anonymous by default; with a [session] (YouTube Music sign-in) every
+ * request is signed like the website's, so Home, radios and up-next are yours.
+ */
 class InnerTube(private val http: OkHttpClient) {
-    private val clientVersion = "1." + SimpleDateFormat("yyyyMMdd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+    val clientVersion = "1." + SimpleDateFormat("yyyyMMdd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
         .format(Date(System.currentTimeMillis() - 7L * 86_400_000)) + ".01.00"
     @Volatile private var visitorData: String? = null
 
+    /** The signed-in YouTube Music session, or null (anonymous). */
+    @Volatile var session: YtSession? = null
+        set(v) { field = v?.takeIf { it.isValid } }
+
+    /** YouTube refused the saved sign-in (expired / signed out elsewhere): Tune carries on signed out. */
+    @Volatile var onSessionRejected: (() -> Unit)? = null
+
+    val signedIn get() = session != null
+
     fun post(endpoint: String, body: JSONObject): JSONObject {
+        val s = session
+        return try {
+            send(endpoint, body, s)
+        } catch (e: HttpStatus) {
+            if (s == null || e.code != 401) throw java.io.IOException(e.message)
+            android.util.Log.w("Tune", "YouTube Music sign-in rejected ($endpoint); continuing signed out")
+            if (session === s) session = null
+            onSessionRejected?.invoke()
+            send(endpoint, body, null)
+        }
+    }
+
+    private class HttpStatus(val code: Int, message: String) : Exception(message)
+
+    private fun send(endpoint: String, body: JSONObject, s: YtSession?): JSONObject {
+        val user = JSONObject()
+        s?.onBehalfOf?.let { user.put("onBehalfOfUser", it) }
         val payload = JSONObject().put("context", JSONObject()
             .put("client", JSONObject().put("clientName", "WEB_REMIX").put("clientVersion", clientVersion).put("hl", "en").put("gl", "NP"))
-            .put("user", JSONObject()))
+            .put("user", user))
         for (k in body.keys()) payload.put(k, body.get(k))
         val req = Request.Builder()
             .url("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .header("User-Agent", UA)
-            .header("Origin", "https://music.youtube.com")
+            .header("Origin", YtSession.ORIGIN)
             .header("Referer", "https://music.youtube.com/")
             .header("Accept-Language", "en")
-            .apply { visitorData?.let { header("X-Goog-Visitor-Id", it) } }
+            .apply { if (s != null) sign(this, s) else visitorData?.let { header("X-Goog-Visitor-Id", it) } }
             .build()
         http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw java.io.IOException("InnerTube $endpoint: HTTP ${resp.code}")
+            if (!resp.isSuccessful) throw HttpStatus(resp.code, "InnerTube $endpoint: HTTP ${resp.code}")
             val json = JSONObject(resp.body.string())
             // continuations are only honoured when the anonymous visitor id is echoed back
-            if (visitorData == null) visitorData = json.str("responseContext", "visitorData")
+            if (s == null && visitorData == null) visitorData = json.str("responseContext", "visitorData")
             return json
         }
+    }
+
+    /** A signed GET to YouTube's playback statistics (what adds a song to your YouTube history). */
+    fun pingStats(url: String): Boolean {
+        val s = session ?: return false
+        val u = url.toHttpUrlOrNull() ?: return false
+        if (u.scheme != "https" || !(u.host == "youtube.com" || u.host.endsWith(".youtube.com")) || !u.encodedPath.startsWith("/api/stats/")) return false
+        val req = Request.Builder().url(u).get()
+            .header("User-Agent", UA).header("Origin", YtSession.ORIGIN).header("Referer", "https://music.youtube.com/")
+            .header("X-YouTube-Client-Name", "67").header("X-YouTube-Client-Version", clientVersion)
+            .apply { sign(this, s) }.build()
+        return http.newCall(req).execute().use { it.isSuccessful }
+    }
+
+    private fun sign(b: Request.Builder, s: YtSession) {
+        b.header("Cookie", s.cookie).header("Authorization", s.authorization()).header("X-Origin", YtSession.ORIGIN)
+            .header("X-Goog-AuthUser", s.authUser).header("X-Goog-Visitor-Id", s.visitorData)
     }
 
     companion object {
@@ -440,12 +487,15 @@ object Parsers {
 // ======================= API =======================
 
 class YtMusic(private val client: InnerTube) {
+    /** Signed in to YouTube Music: [home] is the user's own Home. */
+    val signedIn get() = client.signedIn
+
     fun search(query: String) = Parsers.search(client.post("search", JSONObject().put("query", query)))
 
     fun home(): List<Shelf> {
         var page = Parsers.home(client.post("browse", JSONObject().put("browseId", "FEmusic_home")))
         val shelves = page.shelves.toMutableList()
-        repeat(2) {
+        repeat(if (client.signedIn) 5 else 2) { // your own Home is longer: listen again, mixes, from your library…
             val token = page.continuation ?: return shelves
             page = runCatching { Parsers.home(client.post("browse", JSONObject().put("continuation", token))) }.getOrElse { return shelves }
             shelves += page.shelves

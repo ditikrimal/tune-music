@@ -14,6 +14,7 @@ public sealed class FakeYtMusic : IYtMusic
     public Dictionary<string, int> RadioCalls { get; } = [];
     public IReadOnlyList<Shelf> Home { get; set; } = [new Shelf("Trending", [new Card(CardKind.Playlist, "Top 50", null, null, null, "VLx", "x", null)])];
     public Exception? HomeError { get; set; }
+    public bool SignedIn { get; set; }
     public HashSet<string> FailingRadios { get; } = [];
 
     /// <summary>Radios that only answer once the test completes their gate.</summary>

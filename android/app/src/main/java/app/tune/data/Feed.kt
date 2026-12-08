@@ -138,6 +138,13 @@ object HomeLayout {
     fun format(layout: List<HomeSectionState>) = layout.joinToString(",") { (if (it.visible) "" else "-") + it.section.name.lowercase() }
     fun load(lib: Library) = parse(lib.setting(KEY))
     fun save(lib: Library, layout: List<HomeSectionState>) = lib.setSetting(KEY, format(layout))
+
+    /** Signed in to YouTube Music, Home works like YouTube's (same as Windows): speed dial, YouTube's rows, then the vibe row. */
+    fun effective(layout: List<HomeSectionState>, ytSignedIn: Boolean): List<HomeSectionState> {
+        if (!ytSignedIn) return layout
+        fun of(s: HomeSection) = layout.firstOrNull { it.section == s } ?: HomeSectionState(s, true)
+        return listOf(of(HomeSection.SpeedDial), of(HomeSection.Discovery), of(HomeSection.Vibe))
+    }
 }
 
 /** Things pinned to the speed dial, first in the grid. Same JSON as the Windows app (setting speeddial.pins, synced). */
@@ -196,23 +203,27 @@ class FeedBuilder(private val lib: Library, private val api: YtMusic, private va
     suspend fun build(fresh: Boolean = false): Feed = withContext(Dispatchers.IO) {
         coroutineScope {
             val now = System.currentTimeMillis()
-            val layout = HomeLayout.load(lib).filter { it.visible }.map { it.section }
+            val layout = HomeLayout.effective(HomeLayout.load(lib), api.signedIn).filter { it.visible }.map { it.section }
             val discovery = async { if (HomeSection.Discovery in layout) runCatching { api.home() }.getOrNull() else emptyList() }
             val taste = taste(now)
             val day = java.time.LocalDate.now()
             val random = if (fresh) kotlin.random.Random.Default else kotlin.random.Random(day.dayOfYear * 7919 + day.year)
 
-            var seeds = taste.seeds(6, random)
-            if (seeds.isEmpty()) seeds = lib.recent(6)
+            // Tune's own radio rows (signed out); YouTube's Home replaces them when signed in
+            val needsRadios = HomeSection.QuickPicks in layout || HomeSection.Because in layout
+            var seeds = if (needsRadios) taste.seeds(6, random) else emptyList()
+            if (needsRadios && seeds.isEmpty()) seeds = lib.recent(6)
             val radios = seeds.map { s -> async { radio(s.videoId, now, fresh) } }.awaitAll()
             // "You might also like" of what you played most these days widens Quick picks the way YouTube's does
-            val related = if (vibe == null) emptyList() else taste.rightNow().take(2).map { e ->
+            val related = if (vibe == null || HomeSection.QuickPicks !in layout) emptyList() else taste.rightNow().take(2).map { e ->
                 async { runCatching { vibe.signals.related(e.track.videoId) }.getOrNull()?.songs?.takeIf { it.isNotEmpty() }?.let { listOf(e.track) + it } }
             }.awaitAll()
             val rows = HashMap<HomeSection, List<Shelf>>()
             val shown = HashSet<String>()
 
-            if (HomeSection.SpeedDial in layout) speedDial(taste).takeIf { it.isNotEmpty() }?.let {
+            // signed in: the speed dial is filled from YouTube's Listen again and Quick picks (Metrolist's order)
+            val youtube = if (api.signedIn && HomeSection.Discovery in layout) discovery.await() else null
+            if (HomeSection.SpeedDial in layout) speedDial(taste, youtube).takeIf { it.isNotEmpty() }?.let {
                 rows[HomeSection.SpeedDial] = listOf(Shelf("Speed dial", it, isLocal = true, isSpeedDial = true))
             }
             if (HomeSection.QuickPicks in layout) {
@@ -256,7 +267,8 @@ class FeedBuilder(private val lib: Library, private val api: YtMusic, private va
                 rows[HomeSection.Recent] = listOf(Shelf("Recently played", it.map(::songCard), isLocal = true))
             }
             val d = discovery.await()
-            rows[HomeSection.Discovery] = d.orEmpty()
+            // Listen again lives in the speed dial now, like on YouTube Music
+            rows[HomeSection.Discovery] = if (api.signedIn && HomeSection.SpeedDial in layout) d.orEmpty().filterNot(::isListenAgain) else d.orEmpty()
             Feed(layout.flatMap { rows[it].orEmpty() }, offline = d == null)
         }
     }
@@ -272,8 +284,18 @@ class FeedBuilder(private val lib: Library, private val api: YtMusic, private va
         return Shelf(if (v != null) "Keep the vibe going · $v" else "Keep the vibe going", tracks.map(::songCard), isLocal = true)
     }
 
-    /** Pins first (your own playlists kept current: name, art, deleted), then the songs you come back to. */
-    fun speedDial(taste: Taste): List<Card> {
+    private fun isListenAgain(s: Shelf) = s.title.equals("Listen again", ignoreCase = true)
+
+    /** YouTube's quick picks row: "Quick picks" or (lately) "Song mixes"; else its first song list. */
+    private fun quickPicksRow(youtube: List<Shelf>) =
+        youtube.firstOrNull { it.title.equals("Quick picks", true) || it.title.equals("Song mixes", true) } ?: youtube.firstOrNull { it.isList }
+
+    /**
+     * Pins first (your own playlists kept current: name, art, deleted), then the songs you come back to.
+     * Signed in to YouTube Music the unpinned tiles follow YouTube, as in Metrolist: Listen again, YouTube's Quick picks,
+     * what you play most in Tune, then YouTube's other rows taken in turns.
+     */
+    fun speedDial(taste: Taste, youtube: List<Shelf>? = null): List<Card> {
         val playlists by lazy { lib.playlists() }
         val cards = mutableListOf<Card>()
         for (pin in SpeedDialPins.load(lib)) {
@@ -285,6 +307,20 @@ class FeedBuilder(private val lib: Library, private val api: YtMusic, private va
             } else cards += pin.copy(pinned = true)
         }
         val pinnedSongs = cards.filter { it.kind == CardKind.Song }.mapNotNull { it.videoId }.toSet() + taste.skippedIds
+        if (!youtube.isNullOrEmpty()) {
+            val quick = quickPicksRow(youtube)
+            val others = youtube.filter { it !== quick && !isListenAgain(it) }.map { it.items }
+            val turns = (0 until (others.maxOfOrNull { it.size } ?: 0)).flatMap { i -> others.mapNotNull { it.getOrNull(i) } }
+            val candidates = youtube.filter(::isListenAgain).flatMap { it.items } + quick?.items.orEmpty() +
+                taste.speedDial(9).map(::songCard) + turns
+            val keys = cards.map(SpeedDialPins::pinKey).toMutableSet()
+            for (c in candidates) {
+                if (cards.size >= 27) break
+                if (c.kind == CardKind.Song && c.videoId in pinnedSongs) continue
+                if (keys.add(SpeedDialPins.pinKey(c))) cards += c
+            }
+            return cards
+        }
         val songs = taste.speedDial(27).toMutableList()
         // little history yet: fill a full page with what you played lately and your likes
         if (songs.size < 27) songs += (lib.recent(60) + lib.liked()).filter { t -> songs.none { it.videoId == t.videoId } }.distinctBy { it.videoId }.take(27 - songs.size)

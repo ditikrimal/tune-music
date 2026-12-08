@@ -130,6 +130,9 @@ public sealed class PlaybackService
     /// <summary>A short message for a toast, e.g. a skipped song.</summary>
     public event Action<string>? Notice;
 
+    /// <summary>A song counted as a play (30 s in, or it ended): what was heard and its length.</summary>
+    public event Action<Track, TimeSpan, TimeSpan?>? Played;
+
     /// <summary>Completes when all background work (radio, lookahead, failure handling) has settled.</summary>
     public Task Background => WaitIdleAsync();
 
@@ -609,6 +612,8 @@ public sealed class PlaybackService
         _recorded = true;
         _lib.RecordPlay(t, _clock.Now);
         SteerSoon(keep: 1); // it counts as a play: the radio follows it
+        try { Played?.Invoke(t, _player.Position, _player.Duration); }
+        catch (Exception e) { Log.Warn("Play listener failed", e); }
     }
 
     // ---------- the radio follows what you listen to ----------

@@ -187,6 +187,12 @@ public sealed class DownloadManager : IOfflineSource, IDisposable
         }
     }
 
+    /// <summary>Downloads wait while this is true (YouTube asked this connection for a bot check).</summary>
+    public Func<bool>? Paused { get; set; }
+
+    /// <summary>Pause between downloads (none in tests; the app spaces them a few seconds apart).</summary>
+    public Func<TimeSpan> Gap { get; set; } = () => TimeSpan.Zero;
+
     // ---------- worker ----------
 
     private async Task WorkAsync()
@@ -196,7 +202,7 @@ public sealed class DownloadManager : IOfflineSource, IDisposable
         {
             Track? next;
             lock (_gate) next = _queue.FirstOrDefault();
-            if (next is null || !Network.IsOnline)
+            if (next is null || !Network.IsOnline || Paused?.Invoke() == true)
             {
                 try { await _wake.WaitAsync(next is null ? Timeout.InfiniteTimeSpan : TimeSpan.FromMinutes(1), ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return; }
@@ -246,6 +252,12 @@ public sealed class DownloadManager : IOfflineSource, IDisposable
             {
                 lock (_gate) _active = null;
                 Changed?.Invoke(next.VideoId);
+            }
+            // a gentle pace: a burst of lookups is what makes YouTube ask this connection for a bot check
+            if (Gap() is { } gap && gap > TimeSpan.Zero)
+            {
+                try { await Task.Delay(gap, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
             }
         }
     }

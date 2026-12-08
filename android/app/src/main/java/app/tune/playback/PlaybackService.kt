@@ -249,6 +249,11 @@ class PlaybackService : MediaSessionService() {
                 delay(30_000)
                 withContext(Dispatchers.IO) { app.graph.library.recordPlay(track) }
                 steerSoon(keep = 1) // it counts as a play: the radio follows it
+                // signed in to YouTube Music: it goes to your YouTube history too, so YouTube's picks learn from Tune
+                val heard = player.currentPosition / 1000.0
+                val length = player.duration.takeIf { it > 0 }?.div(1000.0)
+                if (app.graph.youtube.isSignedIn && app.graph.online.value)
+                    scope.launch(Dispatchers.IO) { app.graph.youtube.reportPlay(track.videoId, heard, length) }
             }
             if (skipped) steerSoon(keep = 1) // steer away from what was just skipped
             else updateChips(track)

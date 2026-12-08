@@ -43,24 +43,33 @@ public sealed class FeedBuilder(LibraryStore lib, IYtMusic api, IClock clock, Vi
     public async Task<FeedResult> BuildAsync(bool fresh = false, CancellationToken ct = default)
     {
         var now = clock.Now;
-        var layout = HomeLayout.Load(lib).Where(s => s.Visible).Select(s => s.Section).ToList();
+        var layout = HomeLayout.Effective(HomeLayout.Load(lib), api.SignedIn).Where(s => s.Visible).Select(s => s.Section).ToList();
         var discoveryTask = layout.Contains(HomeSection.Discovery) ? DiscoveryAsync(ct) : Task.FromResult<(IReadOnlyList<Shelf>, bool)>(([], false));
         var taste = LoadTaste();
         // the same picks all day (Home doesn't jump around between opens); new ones tomorrow or on refresh
         var random = fresh ? Random : new Random(now.UtcDateTime.DayOfYear * 7919 + now.Year);
 
-        var seeds = taste.Seeds(RadioSeeds, random).ToList();
-        if (seeds.Count == 0) seeds = lib.GetRecent(RadioSeeds).ToList();
+        // Tune's own radio-based rows (signed out): seeds' radios and Related; YouTube's Home replaces them when signed in
+        var needsRadios = layout.Contains(HomeSection.QuickPicks) || layout.Contains(HomeSection.Because);
+        var seeds = needsRadios ? taste.Seeds(RadioSeeds, random).ToList() : [];
+        if (needsRadios && seeds.Count == 0) seeds = lib.GetRecent(RadioSeeds).ToList();
         var radios = await Task.WhenAll(seeds.Select(s => RadioAsync(s.VideoId, now, ct, fresh))).ConfigureAwait(false);
         // "You might also like" of what you played most these days widens Quick picks the way YouTube's does
-        var related = vibe is null ? [] : await Task.WhenAll(taste.RightNow().Take(RelatedSeeds).Select(async e =>
+        var related = vibe is null || !layout.Contains(HomeSection.QuickPicks) ? [] : await Task.WhenAll(taste.RightNow().Take(RelatedSeeds).Select(async e =>
             await vibe.Signals.RelatedAsync(e.Track.VideoId, ct).ConfigureAwait(false) is { Songs.Count: > 0 } r
                 ? (IReadOnlyList<Track>?)[e.Track, .. r.Songs] : null)).ConfigureAwait(false);
 
         var shelves = new Dictionary<HomeSection, List<Shelf>>();
         var shown = new HashSet<string>(); // songs already on Home (no row repeats another)
 
-        if (layout.Contains(HomeSection.SpeedDial) && SpeedDial(taste) is { Count: > 0 } dial)
+        // signed in: the speed dial is filled from YouTube's Listen again and Quick picks (Metrolist's order)
+        IReadOnlyList<Shelf>? youtube = null;
+        if (api.SignedIn && layout.Contains(HomeSection.Discovery))
+        {
+            var (yt, _) = await discoveryTask.ConfigureAwait(false);
+            youtube = yt;
+        }
+        if (layout.Contains(HomeSection.SpeedDial) && SpeedDial(taste, youtube) is { Count: > 0 } dial)
             shelves[HomeSection.SpeedDial] = [new Shelf("Speed dial", dial, IsLocal: true, IsSpeedDial: true)];
 
         if (layout.Contains(HomeSection.QuickPicks))
@@ -116,12 +125,27 @@ public sealed class FeedBuilder(LibraryStore lib, IYtMusic api, IClock clock, Vi
             shelves[HomeSection.Recent] = [new Shelf("Recently played", recent.Select(SongCard).ToList(), IsLocal: true)];
 
         var (discovery, offline) = await discoveryTask.ConfigureAwait(false);
-        shelves[HomeSection.Discovery] = discovery.ToList();
+        // Listen again lives in the speed dial now, like on YouTube Music
+        shelves[HomeSection.Discovery] = api.SignedIn && layout.Contains(HomeSection.SpeedDial)
+            ? discovery.Where(sh => !IsListenAgain(sh)).ToList()
+            : discovery.ToList();
         return new FeedResult(layout.SelectMany(s => shelves.GetValueOrDefault(s) ?? []).ToList(), offline);
     }
 
-    /// <summary>Pins first (your own playlists kept up to date: name, art, deleted), then the songs you come back to.</summary>
-    public IReadOnlyList<Card> SpeedDial(Taste taste)
+    private static bool IsListenAgain(Shelf s) => s.Title.Equals("Listen again", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>YouTube's quick picks row: called "Quick picks" or (lately) "Song mixes"; else its first song list.</summary>
+    private static Shelf? QuickPicksRow(IReadOnlyList<Shelf> youtube) =>
+        youtube.FirstOrDefault(s => s.Title.Equals("Quick picks", StringComparison.OrdinalIgnoreCase) ||
+                                    s.Title.Equals("Song mixes", StringComparison.OrdinalIgnoreCase))
+        ?? youtube.FirstOrDefault(s => s.IsList);
+
+    /// <summary>
+    /// Pins first (your own playlists kept up to date: name, art, deleted), then the songs you come back to.
+    /// Signed in to YouTube Music the unpinned tiles follow YouTube, as in Metrolist: Listen again, YouTube's Quick picks,
+    /// then what you play most in Tune, then YouTube's other rows taken in turns to fill what's left.
+    /// </summary>
+    public IReadOnlyList<Card> SpeedDial(Taste taste, IReadOnlyList<Shelf>? youtube = null)
     {
         var cards = new List<Card>();
         foreach (var pin in SpeedDialPins.Load(lib))
@@ -136,6 +160,25 @@ public sealed class FeedBuilder(LibraryStore lib, IYtMusic api, IClock clock, Vi
             else cards.Add(pin with { Pinned = true });
         }
         var pinnedSongs = cards.Where(c => c.Kind == CardKind.Song).Select(c => c.VideoId).Concat(taste.SkippedIds).ToHashSet();
+        if (youtube is { Count: > 0 })
+        {
+            var quick = QuickPicksRow(youtube);
+            var others = youtube.Where(s => s != quick && !IsListenAgain(s)).Select(s => s.Items).ToList();
+            var turns = Enumerable.Range(0, others.Count == 0 ? 0 : others.Max(o => o.Count))
+                .SelectMany(i => others.Where(o => i < o.Count).Select(o => o[i]));
+            var candidates = youtube.Where(IsListenAgain).SelectMany(s => s.Items)
+                .Concat(quick?.Items ?? [])
+                .Concat(taste.SpeedDial(9).Select(SongCard))
+                .Concat(turns);
+            var keys = cards.Select(SpeedDialPins.PinKey).ToHashSet();
+            foreach (var c in candidates)
+            {
+                if (cards.Count >= SpeedDialMax) break;
+                if (c.Kind == CardKind.Song && c.VideoId is { } v && pinnedSongs.Contains(v)) continue;
+                if (keys.Add(SpeedDialPins.PinKey(c))) cards.Add(c);
+            }
+            return cards;
+        }
         var songs = taste.SpeedDial(SpeedDialMax).ToList();
         // little history yet: fill the dial (2 rows across a wide window / 3 pages on a phone) with recent plays and likes
         if (songs.Count < SpeedDialMax)

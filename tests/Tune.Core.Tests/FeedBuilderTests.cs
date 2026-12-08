@@ -34,6 +34,35 @@ public class FeedBuilderTests : IDisposable
         }
     }
 
+    private static Card SongCard(string id) => new(CardKind.Song, id, null, null, T(id).VideoId, null, null, T(id));
+    private static Card ListCard(string id) => new(CardKind.Playlist, id, null, null, null, "VL" + id, id, null);
+
+    [Fact]
+    public async Task Signed_in_speed_dial_follows_youtube_like_metrolist()
+    {
+        _api.SignedIn = true;
+        _api.Home =
+        [
+            new Shelf("Song mixes", [SongCard("q1"), SongCard("q2")], IsList: true),
+            new Shelf("Mixed for you", [ListCard("mix1"), ListCard("mix2")]),
+            new Shelf("Listen again", [SongCard("l1"), ListCard("lib")]),
+            new Shelf("New releases", [ListCard("new1")]),
+        ];
+        Play("local", 5, daysAgo: 1);
+        Play("q2", 5, daysAgo: 1); // already a quick pick: not repeated
+        _lib.RecordSkip(T("q1"), Now.AddHours(-2)); // skipped twice lately: left out
+        _lib.RecordSkip(T("q1"), Now);
+
+        var feed = await Builder().BuildAsync();
+        var dial = feed.Shelves[0];
+        Assert.True(dial.IsSpeedDial);
+        Assert.Equal(["l1", "lib", "q2", "local", "mix1", "new1", "mix2"],
+            dial.Items.Select(c => c.Track?.VideoId.TrimEnd('_') ?? c.PlaylistId).ToList());
+        // YouTube's rows follow, in YouTube's order, without Listen again (it's in the dial) and without Tune's own rows
+        Assert.Equal(["Speed dial", "Song mixes", "Mixed for you", "New releases"], feed.Shelves.Select(s => s.Title));
+        Assert.Empty(_api.RadioCalls);
+    }
+
     [Fact]
     public async Task Empty_history_returns_only_discovery()
     {

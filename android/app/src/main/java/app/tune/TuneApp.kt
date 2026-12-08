@@ -33,7 +33,10 @@ class Graph(context: Context) {
         .build()
     val streamUserAgent = NewPipeDownloader.USER_AGENT
     val library = Library(context)
-    val yt = YtMusic(InnerTube(http))
+    private val innerTube = InnerTube(http)
+    val yt = YtMusic(innerTube)
+    /** YouTube Music sign-in (optional): your Home, radios and up-next; plays go to your YouTube history. */
+    val youtube = app.tune.data.YtAccount(innerTube, app.tune.data.YtSessionStore(context))
     val streams = StreamResolver()
     val lyrics = LyricsService(http, yt) { library.setting("lyrics.synced") != "0" }
     /** Recommendations: YouTube Music's per-song radios, vibe chips and Related, cached, steered by what you listen to. */

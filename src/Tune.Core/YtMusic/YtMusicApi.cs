@@ -8,7 +8,11 @@ namespace Tune.Core.YtMusic;
 
 public sealed class YtMusicApi(InnerTubeClient client) : IYtMusic
 {
+    /// <summary>Signed in to YouTube Music: Home, radios and up-next are personal.</summary>
+    public bool SignedIn => client.SignedIn;
+
     private const int HomeContinuations = 2;
+    private const int SignedInHomeContinuations = 5; // your own Home is longer: listen again, mixes, from your library…
     private const int PlaylistContinuations = 12; // ~1300 songs: enough to import big playlists
 
     public async Task<SearchResults> SearchAsync(string query, CancellationToken ct = default) =>
@@ -19,7 +23,8 @@ public sealed class YtMusicApi(InnerTubeClient client) : IYtMusic
         var page = BrowseParser.ParseHome(await client.PostAsync("browse", new JsonObject { ["browseId"] = "FEmusic_home" }, ct).ConfigureAwait(false));
         var shelves = new List<Shelf>(page.Shelves);
         var token = page.Continuation;
-        for (var i = 0; i < HomeContinuations && token is not null; i++)
+        var pages = client.SignedIn ? SignedInHomeContinuations : HomeContinuations;
+        for (var i = 0; i < pages && token is not null; i++)
         {
             try
             {
