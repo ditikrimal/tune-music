@@ -89,6 +89,23 @@ public class OfflinePlaybackTests : IDisposable
     }
 
     [Fact]
+    public async Task Playlist_started_offline_plays_through_itself_only()
+    {
+        _offline.Add(T("a"));
+        _offline.Add(T("c"));
+        _offline.Add(T("x")); // another download, not in this playlist
+        _offline.Net.Set(false);
+        await _svc.PlayListAsync(List("a", "b", "c"), 0);
+        _player.End();
+        await _svc.Background;
+        Assert.Equal(Id("c"), _svc.Current!.VideoId);
+        _player.End();
+        await _svc.Background;
+        Assert.False(_svc.IsPlaying);                      // the playlist is over: no other downloads mixed in
+        Assert.DoesNotContain(_svc.Queue.Items, t => t.VideoId == Id("x"));
+    }
+
+    [Fact]
     public async Task Offline_with_nothing_downloaded_in_the_queue_plays_the_downloads()
     {
         _offline.Add(T("x"));

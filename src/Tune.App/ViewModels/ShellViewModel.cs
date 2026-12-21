@@ -161,6 +161,7 @@ public sealed partial class ShellViewModel : ObservableObject
         ShowToast(value ? "You're offline — your downloads still play" : "Back online");
         foreach (var r in VisibleRows) r.SyncDownload(Services.Downloads, value);
         _home?.SetOffline(value);
+        if (Page is CollectionViewModel c && (c.IsLocal || c.IsLiked || c.IsHistory)) c.Reload(); // show / stop showing only downloaded songs
     }
 
     private DateTime _downloadsPageRefreshed;
@@ -194,13 +195,51 @@ public sealed partial class ShellViewModel : ObservableObject
             : $"Downloading {fresh} songs");
     }
 
-    public void RemoveDownloads(IReadOnlyList<Tune.Core.Models.Track> tracks)
+    /// <summary>
+    /// Downloads a whole playlist / album / Liked songs, remembering where the songs came from (Downloads and offline Home
+    /// group them). Liked songs and your playlists stay downloaded: songs added later download too.
+    /// </summary>
+    public void DownloadCollection(string? groupKey, string title, string? thumbnailUrl, IReadOnlyList<Tune.Core.Models.Track> tracks)
+    {
+        if (groupKey is null) { Download(tracks); return; }
+        var fresh = tracks.Count(t => Services.Downloads.StateOf(t.VideoId) == Tune.Core.Offline.DownloadState.None);
+        Services.Downloads.EnqueueGroup(groupKey, title, thumbnailUrl, tracks);
+        var keeps = Tune.Core.Offline.DownloadGroups.IsLive(groupKey) ? " \u2022 new songs will download too" : "";
+        ShowToast(fresh == 0 ? "Already downloaded" + keeps : $"Downloading {Songs(fresh)}{keeps}");
+    }
+
+    /// <summary>"Remove downloads" on a playlist / album: also stops keeping it downloaded.</summary>
+    public void RemoveCollectionDownloads(string? groupKey, IReadOnlyList<Tune.Core.Models.Track> tracks)
+    {
+        var mine = tracks.Where(t => Services.Downloads.StateOf(t.VideoId) != Tune.Core.Offline.DownloadState.None).ToList();
+        if (mine.Count == 0 && groupKey is not null) { Services.Downloads.ForgetGroup(groupKey); return; }
+        RemoveDownloads(mine, () => { if (groupKey is not null) Services.Downloads.ForgetGroup(groupKey); });
+    }
+
+    private DispatcherTimer? _keepTimer;
+
+    /// <summary>Likes / playlists changed (here or synced): soon after, download what was added to downloaded ones.</summary>
+    public void KeepGroupsSoon()
+    {
+        _keepTimer ??= new DispatcherTimer(TimeSpan.FromSeconds(3), DispatcherPriority.Background, (_, _) =>
+        {
+            _keepTimer!.Stop();
+            _ = Task.Run(() => Services.Downloads.KeepGroupsDownloaded());
+        }, _ui);
+        _keepTimer.Stop();
+        _keepTimer.Start();
+    }
+
+    public void RemoveDownloads(IReadOnlyList<Tune.Core.Models.Track> tracks) => RemoveDownloads(tracks, null);
+
+    private void RemoveDownloads(IReadOnlyList<Tune.Core.Models.Track> tracks, Action? then)
     {
         if (tracks.Count == 0) return;
         var what = tracks.Count == 1 ? $"“{tracks[0].Title}”" : $"{tracks.Count} songs";
         if (!Confirm(tracks.Count == 1 ? "Remove download?" : $"Remove {tracks.Count} downloads?",
                 $"{what} will need internet to play again.", "Remove")) return;
         Services.Downloads.Remove(tracks.Select(t => t.VideoId));
+        then?.Invoke();
         ShowToast(tracks.Count == 1 ? "Removed download" : $"Removed {tracks.Count} downloads");
         if (Page is CollectionViewModel { IsDownloads: true } c) c.Reload();
         _home?.ReloadOffline();

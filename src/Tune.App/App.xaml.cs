@@ -233,6 +233,10 @@ public partial class App : Application
         Shell.GoToCommand.Execute("home");
         // account sync: likes/playlists/history from other devices arrive here
         _library.SyncApplied += () => Dispatcher.BeginInvoke(Shell.OnSyncApplied);
+        // downloaded Liked songs / playlists stay downloaded: songs added (here or from another device) follow
+        _library.SyncApplied += () => Dispatcher.BeginInvoke(Shell.KeepGroupsSoon);
+        _library.LocalChanged += () => Dispatcher.BeginInvoke(Shell.KeepGroupsSoon);
+        Shell.KeepGroupsSoon();
         _account?.Start();
         Shell.RefreshAccount();
         ytAccount.Changed += () => Dispatcher.BeginInvoke(Shell.OnYouTubeChanged);

@@ -13,7 +13,7 @@ data class PlaylistInfo(val id: Long, val name: String, val count: Int, val thum
  * Everything Tune remembers on the phone: play history, likes, playlists, settings, downloads.
  * Same tables as the Windows app's LibraryStore. [version] ticks on every change so screens refresh.
  */
-class Library(context: Context) : SQLiteOpenHelper(context, "tune.db", null, 5) {
+class Library(context: Context) : SQLiteOpenHelper(context, "tune.db", null, 6) {
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> = _version
 
@@ -37,6 +37,7 @@ class Library(context: Context) : SQLiteOpenHelper(context, "tune.db", null, 5) 
         createSync(db, fresh = true)
         createSkips(db)
         createSignals(db)
+        createDownloadGroups(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -48,6 +49,59 @@ class Library(context: Context) : SQLiteOpenHelper(context, "tune.db", null, 5) 
         if (oldVersion < 4) createSkips(db)
         // v5: what YouTube Music says about each song (radio, vibe chips, Related), cached for recommendations
         if (oldVersion < 5) createSignals(db)
+        // v6: which playlist / album a download came from (Downloads + offline Home group by it)
+        if (oldVersion < 6) createDownloadGroups(db)
+    }
+
+    private fun createDownloadGroups(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS download_groups (key TEXT PRIMARY KEY, title TEXT NOT NULL, thumb TEXT, added_at INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS download_group_songs (key TEXT NOT NULL, video_id TEXT NOT NULL, pos INTEGER NOT NULL, PRIMARY KEY (key, video_id))")
+    }
+
+    // ---------- download groups (same tables as Windows LibraryStore.DownloadGroups) ----------
+
+    /** Records (or refreshes) a downloaded collection and its songs, in order; songs already listed keep their place. */
+    fun saveDownloadGroup(key: String, title: String, thumb: String?, videoIds: List<String>, at: Long = System.currentTimeMillis()) {
+        writableDatabase.run {
+            beginTransaction()
+            try {
+                val exists = rawQuery("SELECT 1 FROM download_groups WHERE key = ?", arrayOf(key)).use { it.moveToFirst() }
+                if (exists) update("download_groups", ContentValues().apply { put("title", title); if (thumb != null) put("thumb", thumb) }, "key = ?", arrayOf(key))
+                else insert("download_groups", null, ContentValues().apply { put("key", key); put("title", title); put("thumb", thumb); put("added_at", at) })
+                var pos = rawQuery("SELECT COALESCE(MAX(pos), -1) + 1 FROM download_group_songs WHERE key = ?", arrayOf(key)).use { it.moveToFirst(); it.getLong(0) }
+                for (id in videoIds.distinct())
+                    if (insertWithOnConflict("download_group_songs", null, ContentValues().apply { put("key", key); put("video_id", id); put("pos", pos) },
+                            SQLiteDatabase.CONFLICT_IGNORE) != -1L) pos++
+                setTransactionSuccessful()
+            } finally { endTransaction() }
+        }
+        changed()
+    }
+
+    /** Newest first. */
+    fun downloadGroups(): List<DownloadGroup> =
+        readableDatabase.rawQuery("SELECT key, title, thumb, added_at FROM download_groups ORDER BY added_at DESC", null).use { c ->
+            buildList { while (c.moveToNext()) add(DownloadGroup(c.getString(0), c.getString(1), c.getString(2), c.getLong(3))) }
+        }
+
+    fun hasDownloadGroup(key: String): Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM download_groups WHERE key = ?", arrayOf(key)).use { it.moveToFirst() }
+
+    fun downloadGroupSongs(key: String): List<String> =
+        readableDatabase.rawQuery("SELECT video_id FROM download_group_songs WHERE key = ? ORDER BY pos", arrayOf(key)).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        }
+
+    fun removeDownloadGroup(key: String) {
+        writableDatabase.delete("download_group_songs", "key = ?", arrayOf(key))
+        writableDatabase.delete("download_groups", "key = ?", arrayOf(key))
+        changed()
+    }
+
+    /** Groups these songs (what plays offline) by Liked songs, your playlists and downloaded albums / playlists. */
+    fun groupOffline(songs: List<Track>): List<OfflineGroup> {
+        val pls = playlists().mapNotNull { p -> playlistUid(p.id)?.let { uid -> PlaylistMembers(uid, p.name, p.thumbnail, playlistTracks(p.id).map { it.videoId }) } }
+        return DownloadGroups.build(songs, liked().map { it.videoId }, pls, downloadGroups().map { it to downloadGroupSongs(it.key) })
     }
 
     private fun createSignals(db: SQLiteDatabase) {

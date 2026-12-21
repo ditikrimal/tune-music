@@ -49,6 +49,7 @@ public sealed partial class LibraryStore : IDisposable, Tune.Core.Streams.IStrea
         if (Scalar("SELECT 1 FROM pragma_table_info('downloads') WHERE name = 'smart'") is null)
             Exec("ALTER TABLE downloads ADD COLUMN smart INTEGER NOT NULL DEFAULT 0;");
         MigrateSync();
+        MigrateDownloadGroups();
         MigrateTaste();
         MigrateSignals();
     }

@@ -94,11 +94,27 @@ class AppState(val graph: Graph, val player: PlayerConnection, val nav: NavHostC
         graph.toast(when (n) { 0 -> "Already downloaded"; 1 -> "Downloading ${tracks.first().title}"; else -> "Downloading $n songs" })
     }
 
-    fun removeDownloads(tracks: List<Track>) {
+    /** Downloads a whole playlist / album / Liked songs, grouped by where it came from; Liked and your playlists stay downloaded. */
+    fun downloadCollection(key: String?, title: String, thumb: String?, tracks: List<Track>) {
+        if (key == null) { download(tracks); return }
+        val n = graph.downloads.enqueueGroup(key, title, thumb, tracks)
+        val keeps = if (app.tune.data.DownloadGroups.isLive(key)) " \u2022 new songs download too" else ""
+        graph.toast((when (n) { 0 -> "Already downloaded"; 1 -> "Downloading 1 song"; else -> "Downloading $n songs" }) + keeps)
+    }
+
+    /** "Remove downloads" on a playlist / album: also stops keeping it downloaded. */
+    fun removeCollectionDownloads(key: String?, tracks: List<Track>) {
+        val mine = tracks.filter { graph.downloads.stateOf(it.videoId) != app.tune.data.DownloadState.None }
+        if (mine.isEmpty()) { key?.let(graph.downloads::forgetGroup); return }
+        removeDownloads(mine) { key?.let(graph.downloads::forgetGroup) }
+    }
+
+    fun removeDownloads(tracks: List<Track>, then: () -> Unit = {}) {
         if (tracks.isEmpty()) return
         val what = if (tracks.size == 1) "“${tracks[0].title}”" else "${tracks.size} songs"
         ask(if (tracks.size == 1) "Remove download?" else "Remove ${tracks.size} downloads?", "$what will need internet to play again.", "Remove") {
             graph.downloads.remove(tracks.map { it.videoId })
+            then()
             graph.toast(if (tracks.size == 1) "Removed download" else "Removed ${tracks.size} downloads")
         }
     }

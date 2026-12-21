@@ -550,12 +550,60 @@
                         </DockPanel>
                     </Border>
                     <StackPanel Visibility="{Binding HasOfflineTracks, Converter={StaticResource BoolToVis}}">
-                        <StackPanel Orientation="Horizontal" Margin="0,16,0,8">
+                        <!-- like Your Library, downloaded songs only: Downloads, Liked songs, your playlists, downloaded albums -->
+                        <TextBlock Text="Your library" Style="{StaticResource SectionTitle}" Margin="0,20,0,10" />
+                        <ItemsControl ItemsSource="{Binding OfflineShelves}" Focusable="False">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="3" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Margin="0,0,10,10" Cursor="Hand" Focusable="False" AutomationProperties.Name="{Binding Title}" ToolTip="{Binding Title}"
+                                            Command="{Binding DataContext.OpenOfflineCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                            CommandParameter="{Binding Key}">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="b" CornerRadius="8" Background="{DynamicResource CardBrush}" Padding="0,0,12,0" ClipToBounds="True">
+                                                    <DockPanel>
+                                                        <Border DockPanel.Dock="Left" Width="64" Height="64" CornerRadius="8,0,0,8" Background="{DynamicResource TrackBrush}" ClipToBounds="True">
+                                                            <Grid>
+                                                                <p:Icon x:Name="glyph" Size="26" Data="{StaticResource IcoDownload}" Foreground="{DynamicResource AccentBrush}"
+                                                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                                <Image x:Name="art" Stretch="UniformToFill" p:Art.Url="{Binding ThumbnailUrl}" Visibility="Collapsed" />
+                                                            </Grid>
+                                                        </Border>
+                                                        <StackPanel VerticalAlignment="Center" Margin="14,0,0,0">
+                                                            <TextBlock Text="{Binding Title}" Style="{StaticResource Body}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Subtle}" Margin="0,2,0,0" />
+                                                        </StackPanel>
+                                                    </DockPanel>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="b" Property="Background" Value="{DynamicResource CardHoverBrush}" />
+                                                    </Trigger>
+                                                    <DataTrigger Binding="{Binding HasArt}" Value="True">
+                                                        <Setter TargetName="art" Property="Visibility" Value="Visible" />
+                                                        <Setter TargetName="glyph" Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IconKey}" Value="IcoHeart">
+                                                        <Setter TargetName="glyph" Property="Data" Value="{StaticResource IcoHeart}" />
+                                                    </DataTrigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,8">
                             <Button Style="{StaticResource AccentPlayButton}" Content="&#xE768;" Foreground="{DynamicResource OnAccentBrush}" Width="56" Height="56" FontSize="20"
-                                    Command="{Binding PlayOfflineCommand}" ToolTip="Play your downloads" />
+                                    Command="{Binding PlayOfflineCommand}" ToolTip="Play" />
                             <Button Style="{StaticResource IconButton}" Content="&#xE8B1;" FontSize="24" Width="48" Height="48" Margin="16,0,0,0"
-                                    Command="{Binding ShuffleOfflineCommand}" ToolTip="Shuffle your downloads" />
-                            <TextBlock Text="Your downloads" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Margin="16,0,0,0" />
+                                    Command="{Binding ShuffleOfflineCommand}" ToolTip="Shuffle" />
+                            <TextBlock Text="All downloads" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Margin="16,0,0,0" />
                         </StackPanel>
                         <ItemsControl ItemsSource="{Binding OfflineTracks}" ItemTemplate="{StaticResource TrackRowTemplate}" Margin="-12,0,0,0" />
                     </StackPanel>
@@ -844,6 +892,29 @@
                 <Button Style="{StaticResource IconButton}" Content="&#xE762;" FontSize="20" Width="48" Height="48" Margin="8,0,0,0"
                         Command="{Binding ToggleSelectingCommand}" ToolTip="Select songs (or Ctrl+click / Shift+click)" AutomationProperties.Name="Select songs" />
             </StackPanel>
+            <!-- Downloads: by playlist / album -->
+            <Grid DockPanel.Dock="Top" Margin="32,0,24,8" Visibility="{Binding HasGroups, Converter={StaticResource BoolToVis}}">
+                <ItemsControl ItemsSource="{Binding Groups}" Margin="0" Focusable="False">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Button Style="{StaticResource VibeChip}" Tag="{Binding State}" Margin="0,0,8,8" ToolTip="{Binding Name}"
+                                    AutomationProperties.Name="{Binding Name}"
+                                    Command="{Binding DataContext.PickGroupCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                    CommandParameter="{Binding Key}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding Name}" MaxWidth="220" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding Count}" Margin="7,0,0,0" Opacity="0.6" FontWeight="Normal" />
+                                </StackPanel>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Grid>
             <!-- how far along this page's downloads are -->
             <StackPanel DockPanel.Dock="Top" Margin="36,0,40,10" Visibility="{Binding DownloadSummary, Converter={StaticResource NullToVis}}">
                 <TextBlock Text="{Binding DownloadSummary}" Style="{StaticResource Subtle}" />
@@ -853,7 +924,7 @@
             <TextBlock DockPanel.Dock="Top" Text="{Binding Message}" Style="{StaticResource Subtle}" FontSize="15" Margin="44,12,0,0"
                        Visibility="{Binding Message, Converter={StaticResource NullToVis}}" />
             <ListBox x:Name="tracks" ItemsSource="{Binding Tracks}" Style="{StaticResource TrackList}" Margin="20,0,12,0" Padding="0,0,0,110"
-                     AllowDrop="{Binding IsLocal}" PreviewMouseLeftButtonDown="Tracks_PreviewMouseDown" PreviewMouseMove="Tracks_PreviewMouseMove"
+                     AllowDrop="{Binding CanReorder}" PreviewMouseLeftButtonDown="Tracks_PreviewMouseDown" PreviewMouseMove="Tracks_PreviewMouseMove"
                      Drop="Tracks_Drop" />
         </DockPanel>
         <DataTemplate.Triggers>

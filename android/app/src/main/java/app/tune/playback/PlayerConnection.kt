@@ -66,7 +66,11 @@ class PlayerConnection(context: Context) {
 
     val positionMs: Long get() = controller?.currentPosition ?: 0
 
+    private val graph = (context.applicationContext as app.tune.TuneApp).graph
+
     fun playList(tracks: List<Track>, index: Int, shuffle: Boolean = false) = run { c ->
+        // a list started offline plays through itself only (no offline mix of other songs at its end)
+        graph.offlineList = !graph.online.value
         c.shuffleModeEnabled = shuffle
         c.setMediaItems(tracks.map { it.toMediaItem() }, index.coerceIn(0, (tracks.size - 1).coerceAtLeast(0)), 0)
         c.prepare(); c.play()

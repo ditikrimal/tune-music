@@ -132,7 +132,7 @@ public sealed partial class CollectionViewModel
         if (IsLocal && PlaylistId is { } id)
         {
             // positions shift as songs go: remove from the bottom up
-            foreach (var i in rows.Select(r => Tracks.IndexOf(r)).Where(i => i >= 0).OrderDescending()) lib.RemoveFromPlaylist(id, i);
+            foreach (var i in rows.Select(r => PositionOf(r)).Where(i => i >= 0).OrderDescending()) lib.RemoveFromPlaylist(id, i);
             _shell.ReloadPlaylists();
         }
         else if (IsLiked)

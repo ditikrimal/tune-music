@@ -62,6 +62,9 @@ class Graph(context: Context) {
         BuildConfig.FIREBASE_WEB_CLIENT, BuildConfig.SYNC_EMULATOR)?.let { app.tune.data.AccountSync(library, http, it) }
     init { downloads.onNotice = { toast(it) } }
 
+    /** The queue was started offline (a playlist you picked): it plays through itself, no offline mix after it. */
+    @Volatile var offlineList = false
+
     /** Playable without internet: downloaded, or fully in the streaming cache. */
     fun isAvailableOffline(videoId: String) = downloads.localFile(videoId) != null || streamCache.isFullyCached(videoId)
 
@@ -108,6 +111,11 @@ class TuneApp : Application() {
         // likes (from the app, the widget or sync) and the accent colour show on the home-screen widget
         @OptIn(kotlinx.coroutines.FlowPreview::class)
         kotlinx.coroutines.MainScope().launch { graph.library.version.debounce(300).collect { app.tune.widget.TuneWidgets.render(this@TuneApp) } }
+        // downloaded Liked songs / playlists stay downloaded: songs added later (here or synced) follow
+        @OptIn(kotlinx.coroutines.FlowPreview::class)
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            graph.library.version.debounce(3000).collect { runCatching { graph.downloads.keepGroupsDownloaded() } }
+        }
     }
 }
 

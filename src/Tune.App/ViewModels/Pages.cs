@@ -87,6 +87,28 @@ public static class Rows
     }
 }
 
+/// <summary>One chip above a song list: All, Liked songs, a playlist / album, Other songs. <see cref="State"/> "On" = picked.</summary>
+public sealed record OfflineChip(string Key, string Name, int Count, string State);
+
+/// <summary>A row on offline Home: Downloads, Liked songs, a playlist / album. <see cref="IconKey"/> = tile glyph when there's no art.</summary>
+public sealed record OfflineShelfRow(string Key, string Title, string Subtitle, string? ThumbnailUrl, string? IconKey)
+{
+    public bool HasArt => IconKey is null;
+}
+
+public static class OfflineChips
+{
+    /// <summary>"All" plus a chip per group (none when nothing is grouped: the plain list is enough).</summary>
+    public static ObservableCollection<OfflineChip> Make(IReadOnlyList<Track> all, IReadOnlyList<Tune.Core.Offline.OfflineGroup> groups, string picked)
+    {
+        if (groups.Count == 0) return [];
+        if (picked != Tune.Core.Offline.DownloadGroups.All && groups.All(g => g.Key != picked)) picked = Tune.Core.Offline.DownloadGroups.All;
+        var list = new ObservableCollection<OfflineChip> { new(Tune.Core.Offline.DownloadGroups.All, "All", all.Count, picked == Tune.Core.Offline.DownloadGroups.All ? "On" : "") };
+        foreach (var g in groups) list.Add(new OfflineChip(g.Key, g.Title, g.Tracks.Count, g.Key == picked ? "On" : ""));
+        return list;
+    }
+}
+
 // ============================== Home ==============================
 
 public sealed partial class HomeViewModel : ObservableObject, IPage
@@ -109,7 +131,7 @@ public sealed partial class HomeViewModel : ObservableObject, IPage
     public bool HasOfflineTracks => OfflineTracks.Count > 0;
     public string OfflineSummary => OfflineTracks.Count == 0
         ? "Nothing is downloaded yet. When you're back online, use the download button on any playlist or album, or ⋯ → Download on a song."
-        : $"{ShellViewModel.Songs(OfflineTracks.Count)} you can play without internet.";
+        : $"{ShellViewModel.Songs(_offlineAll)} you can play without internet.";
 
     /// <summary>The connection went or came back: Home becomes your downloads, or the normal feed again.</summary>
     public void SetOffline(bool offline)
@@ -125,11 +147,38 @@ public sealed partial class HomeViewModel : ObservableObject, IPage
         }
     }
 
+    /// <summary>Offline: Downloads, Liked songs, your playlists and downloaded albums — like Your Library, downloaded songs only.</summary>
+    [ObservableProperty] private ObservableCollection<OfflineShelfRow> _offlineShelves = [];
+    private int _offlineAll;
+
     public void ReloadOffline()
     {
-        OfflineTracks = Rows.From(_shell, _shell.Services.Offline.PlayableTracks());
+        var all = _shell.Services.Offline.AllPlayable();
+        var groups = _shell.Services.Library.GroupOffline(all);
+        var rows = new ObservableCollection<OfflineShelfRow>
+        {
+            new(Tune.Core.Offline.DownloadGroups.All, "Downloads", ShellViewModel.Songs(all.Count), null, "IcoDownload"),
+        };
+        foreach (var g in groups)
+            rows.Add(new OfflineShelfRow(g.Key, g.Title, ShellViewModel.Songs(g.Tracks.Count), g.IsLiked ? null : g.ThumbnailUrl,
+                g.IsLiked ? "IcoHeart" : null));
+        OfflineShelves = rows;
+        _offlineAll = all.Count;
+        OfflineTracks = Rows.From(_shell, all);
         OnPropertyChanged(nameof(HasOfflineTracks));
         OnPropertyChanged(nameof(OfflineSummary));
+    }
+
+    /// <summary>Opens a shelf as its own page (plays through just that playlist).</summary>
+    [RelayCommand]
+    private void OpenOffline(string? key)
+    {
+        if (key is null) return;
+        if (key == Tune.Core.Offline.DownloadGroups.All) _shell.GoToCommand.Execute("downloads");
+        else if (Tune.Core.Offline.DownloadGroups.PlaylistUid(key) is { } uid && _shell.Services.Library.PlaylistIdByUid(uid) is { } id)
+            _shell.GoToCommand.Execute($"playlist:{id}");
+        else if (key == Tune.Core.Offline.DownloadGroups.Liked) _shell.GoToCommand.Execute("liked");
+        else _shell.Navigate(CollectionViewModel.OfflineGroup(_shell, key));
     }
 
     private IReadOnlyList<Track> OfflineList => OfflineTracks.Select(r => r.Track).ToList();
@@ -319,7 +368,7 @@ public sealed partial class SearchViewModel : ObservableObject, IPage
 
 // ============================== Album / playlist / liked ==============================
 
-public enum CollectionKind { Album, YtPlaylist, LocalPlaylist, Liked, Downloads, History }
+public enum CollectionKind { Album, YtPlaylist, LocalPlaylist, Liked, Downloads, History, OfflineGroup }
 
 public sealed partial class CollectionViewModel : ObservableObject, IPage
 {
@@ -412,6 +461,17 @@ public sealed partial class CollectionViewModel : ObservableObject, IPage
             return Task.FromResult(new Collection("History", ShellViewModel.Songs(recent.Count) + " you played recently", null, recent));
         });
 
+    /// <summary>A downloaded album / YouTube playlist (or "Other songs"), offline: its downloaded songs, like the online page.</summary>
+    public static CollectionViewModel OfflineGroup(ShellViewModel s, string key) =>
+        new(s, CollectionKind.OfflineGroup, "Downloaded", $"offline:{key}", _ =>
+        {
+            var all = s.Services.Offline.AllPlayable();
+            var g = s.Services.Library.GroupOffline(all).FirstOrDefault(x => x.Key == key);
+            return Task.FromResult(g is null
+                ? new Collection("Downloaded", null, null, [])
+                : new Collection(g.Title, ShellViewModel.Songs(g.Tracks.Count) + " downloaded", g.ThumbnailUrl, g.Tracks));
+        });
+
     public static CollectionViewModel LocalPlaylist(ShellViewModel s, long id) =>
         new(s, CollectionKind.LocalPlaylist, "Playlist", $"playlist:{id}", _ =>
         {
@@ -426,26 +486,46 @@ public sealed partial class CollectionViewModel : ObservableObject, IPage
     public bool IsLiked => Kind == CollectionKind.Liked;
     public bool IsDownloads => Kind == CollectionKind.Downloads;
     public bool IsHistory => Kind == CollectionKind.History;
-    public bool CanDownloadAll => !IsDownloads && Tracks.Count > 0;
+    public bool CanDownloadAll => !IsDownloads && Kind != CollectionKind.OfflineGroup && Tracks.Count > 0 && _positions is null; // offline views show only part
 
     /// <summary>Every song here is downloaded (or on its way): the header button shows "on".</summary>
     public bool AllDownloaded => Tracks.Count > 0 && Tracks.All(r => r.Download != Tune.Core.Offline.DownloadState.None);
     public bool AnyDownloaded => Tracks.Any(r => r.Download != Tune.Core.Offline.DownloadState.None);
-    public string DownloadAllTip => AllDownloaded ? "Downloaded — plays without internet" : AnyDownloaded ? "Download the new songs" : "Download — play without internet";
+    public string DownloadAllTip => AllDownloaded ? (GroupKey is { } k && Tune.Core.Offline.DownloadGroups.IsLive(k) && _shell.Services.Library.HasDownloadGroup(k) ? "Downloaded — songs you add download too" : "Downloaded — plays without internet") : AnyDownloaded ? "Download the new songs" : "Download — play without internet";
 
-    /// <summary>Only ever adds: songs added to the playlist later are fetched by pressing it again. Removing is in the ⋯ menu.</summary>
+    /// <summary>Where this page's downloads are grouped (Downloads, offline Home); null = not a collection.</summary>
+    public string? GroupKey => Kind switch
+    {
+        CollectionKind.Liked => Tune.Core.Offline.DownloadGroups.Liked,
+        CollectionKind.LocalPlaylist when PlaylistId is { } id && _shell.Services.Library.PlaylistUid(id) is { } uid =>
+            Tune.Core.Offline.DownloadGroups.PlaylistKey(uid),
+        CollectionKind.Album when SourceCard?.BrowseId is { } b => Tune.Core.Offline.DownloadGroups.AlbumKey(b),
+        CollectionKind.YtPlaylist when SourceCard?.PlaylistId is { } p => Tune.Core.Offline.DownloadGroups.YtKey(p),
+        _ => null,
+    };
+
+    /// <summary>
+    /// Only ever adds. Liked songs and your playlists then stay downloaded (songs added later download too);
+    /// albums / YouTube playlists fetch new songs when pressed again. Removing is in the ⋯ menu.
+    /// </summary>
     [RelayCommand]
     private void ToggleDownloadAll()
     {
         if (Tracks.Count == 0) return;
-        if (AllDownloaded) _shell.ShowToast("Everything here is downloaded");
-        else _shell.Download(AllTracks);
+        if (AllDownloaded && (GroupKey is null || _shell.Services.Library.HasDownloadGroup(GroupKey))) _shell.ShowToast("Everything here is downloaded");
+        else _shell.DownloadCollection(GroupKey, Title, ThumbnailUrl, AllTracks);
     }
 
     public void RemoveAllDownloads()
     {
-        var mine = Tracks.Where(r => r.Download != Tune.Core.Offline.DownloadState.None).Select(r => r.Track).ToList();
-        if (mine.Count > 0) _shell.RemoveDownloads(mine);
+        if (IsDownloads)
+        {
+            var mine = Tracks.Where(r => r.Download != Tune.Core.Offline.DownloadState.None).Select(r => r.Track).ToList();
+            var key = _group is Tune.Core.Offline.DownloadGroups.All or Tune.Core.Offline.DownloadGroups.Songs ? null : _group;
+            if (mine.Count > 0) _shell.RemoveCollectionDownloads(key, mine);
+            return;
+        }
+        _shell.RemoveCollectionDownloads(GroupKey, AllTracks);
     }
 
     public IReadOnlyList<Track> TrackList => AllTracks;
@@ -491,6 +571,7 @@ public sealed partial class CollectionViewModel : ObservableObject, IPage
         CollectionKind.Album => "Album",
         CollectionKind.Liked => "Playlist",
         CollectionKind.Downloads => "Offline",
+        CollectionKind.OfflineGroup => "Downloaded",
         CollectionKind.History => "Your listening",
         _ => "Playlist",
     };
@@ -514,10 +595,33 @@ public sealed partial class CollectionViewModel : ObservableObject, IPage
                 IsSaved = _shell.Services.Library.IsAlbumSaved(SourceCard?.BrowseId);
             }
             ThumbnailUrl = c.ThumbnailUrl ?? ThumbnailUrl ?? c.Tracks.FirstOrDefault()?.ThumbnailUrl;
-            Tracks = Rows.From(_shell, c.Tracks);
+            var shown = c.Tracks;
+            if (IsDownloads)
+            {
+                // by playlist / album: chips pick one, "All" shows everything
+                var groups = _shell.Services.Library.GroupOffline(c.Tracks);
+                Groups = OfflineChips.Make(c.Tracks, groups, _group);
+                _group = Groups.FirstOrDefault(g => g.State == "On")?.Key ?? Tune.Core.Offline.DownloadGroups.All;
+                shown = Tune.Core.Offline.DownloadGroups.Pick(c.Tracks, groups, _group);
+                OnPropertyChanged(nameof(HasGroups));
+            }
+            _positions = null;
+            if (_shell.IsOffline && (IsLocal || IsLiked || Kind == CollectionKind.History))
+            {
+                // offline, your playlists look like themselves with just the songs that play without internet
+                var playable = _shell.Services.Offline.AllPlayable().Select(t => t.VideoId).ToHashSet();
+                var keep = c.Tracks.Select((t, i) => (t, i)).Where(x => playable.Contains(x.t.VideoId)).ToList();
+                _positions = keep.Select(x => x.i).ToList();
+                shown = keep.Select(x => x.t).ToList();
+                Subtitle = shown.Count == c.Tracks.Count ? Subtitle : $"{shown.Count} of {ShellViewModel.Songs(c.Tracks.Count)} downloaded";
+            }
+            OnPropertyChanged(nameof(CanReorder));
+            Tracks = Rows.From(_shell, shown);
             DownloadsChanged();
             _shell.Prefetch(c.Tracks.Take(6), Tune.Core.Streams.PrefetchPriority.Page);
-            if (c.Tracks.Count == 0)
+            if (shown.Count == 0 && c.Tracks.Count > 0)
+                Message = "None of these songs are downloaded. Back online, press the download button to keep them on this PC.";
+            else if (c.Tracks.Count == 0)
                 Message = IsDownloads ? "Songs you download play without internet. Use the download button on a playlist or album, or ⋯ → Download on a song."
                         : IsLiked ? "Songs you like will appear here. Tap ♡ on any song."
                         : IsLocal ? "This playlist is empty. Use ⋯ → Add to playlist on any song."
@@ -535,6 +639,36 @@ public sealed partial class CollectionViewModel : ObservableObject, IPage
     }
 
     private IReadOnlyList<Track> AllTracks => Tracks.Select(r => r.Track).ToList();
+
+    /// <summary>Offline view of a playlist: shown row → its position in the whole playlist (null = all shown).</summary>
+    private List<int>? _positions;
+
+    private int PositionOf(TrackRowViewModel row)
+    {
+        var i = Tracks.IndexOf(row);
+        return i < 0 || _positions is null ? i : _positions[i];
+    }
+
+    /// <summary>Drag to reorder: only when every song is shown.</summary>
+    public bool CanReorder => IsLocal && _positions is null;
+
+    // ---------- Downloads page: by playlist / album ----------
+
+    [ObservableProperty] private ObservableCollection<OfflineChip> _groups = [];
+    private string _group = Tune.Core.Offline.DownloadGroups.All;
+
+    public bool HasGroups => Groups.Count > 0;
+
+    /// <summary>The picked chip's name (null = All).</summary>
+    public string? GroupName => _group == Tune.Core.Offline.DownloadGroups.All ? null : Groups.FirstOrDefault(g => g.Key == _group)?.Name;
+
+    [RelayCommand]
+    private void PickGroup(string? key)
+    {
+        if (key is null || key == _group) return;
+        _group = key;
+        Reload();
+    }
 
     [RelayCommand]
     private Task Play()
@@ -561,7 +695,7 @@ public sealed partial class CollectionViewModel : ObservableObject, IPage
         if (!_shell.Confirm(IsLiked ? "Remove from Liked songs?" : "Remove from playlist?", $"“{row.Track.Title}” will be removed from {Title}.", "Remove")) return;
         if (IsLocal && PlaylistId is { } id)
         {
-            _shell.Services.Library.RemoveFromPlaylist(id, Tracks.IndexOf(row));
+            _shell.Services.Library.RemoveFromPlaylist(id, PositionOf(row));
             _shell.ReloadPlaylists();
         }
         else if (IsLiked)
@@ -574,7 +708,7 @@ public sealed partial class CollectionViewModel : ObservableObject, IPage
 
     public void Move(int from, int to)
     {
-        if (!IsLocal || PlaylistId is not { } id || from == to) return;
+        if (!IsLocal || PlaylistId is not { } id || from == to || _positions is not null) return;
         _shell.Services.Library.MoveInPlaylist(id, from, to);
         Tracks.Move(from, to);
         for (var i = 0; i < Tracks.Count; i++) Tracks[i].Number = i + 1;

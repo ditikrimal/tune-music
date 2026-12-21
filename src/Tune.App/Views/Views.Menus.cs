@@ -100,10 +100,12 @@ public partial class Views
         {
             var tracks = lib.GetPlaylistTracks(local);
             var states = tracks.Select(t => Shell.Services.Downloads.StateOf(t.VideoId)).ToList();
-            if (states.Any(s => s == Tune.Core.Offline.DownloadState.None))
-                menu.Items.Add(Item(states.Any(s => s != Tune.Core.Offline.DownloadState.None) ? "Download the new songs" : "Download", () => Shell.Download(tracks), "IcoDownload"));
+            var key = lib.PlaylistUid(local) is { } puid ? Tune.Core.Offline.DownloadGroups.PlaylistKey(puid) : null;
+            if (states.Any(s => s == Tune.Core.Offline.DownloadState.None) || (key is not null && tracks.Count > 0 && !lib.HasDownloadGroup(key)))
+                menu.Items.Add(Item(states.Any(s => s != Tune.Core.Offline.DownloadState.None) ? "Download the new songs" : "Download",
+                    () => Shell.DownloadCollection(key, target.Title, target.Thumbnail, tracks), "IcoDownload"));
             if (states.Any(s => s != Tune.Core.Offline.DownloadState.None))
-                menu.Items.Add(Item("Remove downloads", () => Shell.RemoveDownloads(tracks), "IcoDownloadDone", accent: true));
+                menu.Items.Add(Item("Remove downloads", () => Shell.RemoveCollectionDownloads(key, tracks), "IcoDownloadDone", accent: true));
         }
 
         var pin = target.LocalId is { } pid && lib.PlaylistUid(pid) is { } uid

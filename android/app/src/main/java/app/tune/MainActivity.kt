@@ -80,7 +80,7 @@ import app.tune.ui.TuneTheme
 import app.tune.ui.Type
 import kotlinx.coroutines.delay
 
-object BuildConfigLite { const val VERSION = "1.7.0" }
+object BuildConfigLite { const val VERSION = "1.8.0" }
 
 class MainActivity : ComponentActivity() {
     /** Back in Tune: catch up with changes made on other devices. */
@@ -141,6 +141,7 @@ private fun TuneRoot(accent: Color, onAccent: (Color) -> Unit) {
             composable("library") { page { LibraryScreen() } }
             composable("liked") { page { CollectionScreen(CollectionKind.Liked, "liked") } }
             composable("downloads") { page { CollectionScreen(CollectionKind.Downloads, "downloads") } }
+            composable("offline/{id}") { page { CollectionScreen(CollectionKind.OfflineGroup, it.arguments?.getString("id")!!) } }
             composable("history") { page { HistoryScreen() } }
             composable("local/{id}") { page { CollectionScreen(CollectionKind.Local, it.arguments?.getString("id")!!) } }
             composable("album/{id}") { page { CollectionScreen(CollectionKind.Album, it.arguments?.getString("id")!!) } }

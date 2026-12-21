@@ -166,6 +166,52 @@ public sealed class DownloadManager : IOfflineSource, IDisposable
         return fresh.Count;
     }
 
+    /// <summary>
+    /// Downloads a whole playlist / album / Liked songs and remembers where the songs came from, so Downloads and
+    /// offline Home can show them together. Liked songs and your own playlists then stay downloaded (see
+    /// <see cref="KeepGroupsDownloaded"/>). Returns how many songs were new.
+    /// </summary>
+    public int EnqueueGroup(string key, string title, string? thumbnailUrl, IReadOnlyList<Track> tracks)
+    {
+        _lib.SaveDownloadGroup(key, title, thumbnailUrl, tracks.Select(t => t.VideoId), _clock.Now);
+        var n = Enqueue(tracks);
+        GroupsChanged?.Invoke();
+        return n;
+    }
+
+    /// <summary>Which collections were downloaded as a whole changed.</summary>
+    public event Action? GroupsChanged;
+
+    /// <summary>Forgets that a collection was downloaded (its songs stay unless removed separately).</summary>
+    public void ForgetGroup(string key)
+    {
+        _lib.RemoveDownloadGroup(key);
+        GroupsChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Liked songs / your playlists that were downloaded: fetches songs added to them since (on this device or synced
+    /// from another). Songs you removed a download of are not fetched again. Returns how many were queued.
+    /// </summary>
+    public int KeepGroupsDownloaded()
+    {
+        var live = _lib.GetDownloadGroups().Where(g => DownloadGroups.IsLive(g.Key)).Select(g => g.Key).ToList();
+        if (live.Count == 0) return 0;
+        var added = DownloadGroups.Added(live, key =>
+            key == DownloadGroups.Liked ? _lib.GetLiked()
+            : DownloadGroups.PlaylistUid(key) is { } uid && _lib.PlaylistIdByUid(uid) is { } id ? _lib.GetPlaylistTracks(id)
+            : null,
+            _lib.DownloadGroupSongs);
+        var n = 0;
+        foreach (var (key, tracks) in added)
+        {
+            var g = _lib.GetDownloadGroups().First(x => x.Key == key);
+            _lib.SaveDownloadGroup(key, g.Title, g.ThumbnailUrl, tracks.Select(t => t.VideoId), g.AddedAt);
+            n += Enqueue(tracks);
+        }
+        return n;
+    }
+
     /// <summary>Deletes the song's file (or stops its download) and takes it off the list.</summary>
     public void Remove(IEnumerable<string> videoIds)
     {

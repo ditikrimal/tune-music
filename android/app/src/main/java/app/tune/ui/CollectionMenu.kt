@@ -52,6 +52,15 @@ data class CollectionTarget(val kind: CollectionKind, val id: String, val title:
  * Options for a playlist or album, in the same sheet style as a song's: from a long-press anywhere (Library,
  * Home cards, speed dial) and from the ⋯ button on its own page.
  */
+/** Where a collection's downloads are grouped (Downloads, offline Home); null = not a collection. */
+fun downloadGroupKey(lib: app.tune.data.Library, kind: CollectionKind, id: String): String? = when (kind) {
+    CollectionKind.Liked -> app.tune.data.DownloadGroups.LIKED
+    CollectionKind.Local -> id.toLongOrNull()?.let(lib::playlistUid)?.let(app.tune.data.DownloadGroups::playlistKey)
+    CollectionKind.Album -> app.tune.data.DownloadGroups.albumKey(id)
+    CollectionKind.YtPlaylist -> app.tune.data.DownloadGroups.ytKey(id)
+    else -> null
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CollectionMenuSheet() {
@@ -76,6 +85,7 @@ fun CollectionMenuSheet() {
     val route = when (target.kind) {
         CollectionKind.Local -> "local/${target.id}"; CollectionKind.Album -> "album/${target.id}"; CollectionKind.YtPlaylist -> "ytplaylist/${target.id}"
         CollectionKind.Liked -> "liked"; CollectionKind.Downloads -> "downloads"; CollectionKind.History -> "history"
+        CollectionKind.OfflineGroup -> "offline/${target.id}"
     }
     val states = remember(localTracks, dv) { localTracks?.map { app.graph.downloads.stateOf(it.videoId) } }
     val pinCard = remember(target) {
@@ -126,10 +136,15 @@ fun CollectionMenuSheet() {
             }
         val anyDownloaded = states?.any { it != DownloadState.None } == true
         val allDownloaded = states?.isNotEmpty() == true && states.all { it != DownloadState.None }
-        if (!allDownloaded && target.kind != CollectionKind.History) MenuRow(Ico.Download, if (anyDownloaded) "Download the new songs" else "Download") { close(); withTracks { app.download(it) } }
+        val groupKey = remember(target) { downloadGroupKey(lib, target.kind, target.id) }
+        val grouped = remember(groupKey, version) { groupKey?.let(lib::hasDownloadGroup) == true }
+        if ((!allDownloaded || (groupKey != null && !grouped)) && target.kind != CollectionKind.History && target.kind != CollectionKind.Downloads)
+            MenuRow(Ico.Download, if (anyDownloaded) "Download the new songs" else "Download") {
+                close(); withTracks { app.downloadCollection(groupKey, target.title, target.thumbnail, it) }
+            }
         // Downloads itself: removing all of them is never one tap away (open it and select instead)
         if (anyDownloaded && target.kind != CollectionKind.Downloads && target.kind != CollectionKind.History) MenuRow(Ico.DownloadDone, "Remove downloads", accent = true) {
-            close(); localTracks?.let { t -> app.removeDownloads(t.filter { app.graph.downloads.stateOf(it.videoId) != DownloadState.None }) }
+            close(); localTracks?.let { t -> app.removeCollectionDownloads(groupKey, t) }
         }
         pinCard?.let { MenuRow(Ico.Pin, if (pinned) "Unpin from speed dial" else "Pin to speed dial", accent = pinned) { app.togglePin(it); close() } }
         if (local) {

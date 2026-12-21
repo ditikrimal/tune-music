@@ -332,7 +332,7 @@ class PlaybackService : MediaSessionService() {
         if (left >= 3 || player.mediaItemCount == 0) return
         if (!app.graph.online.value) {
             // after the callback (see scheduleOfflineCheck), and only if we're still on the last song by then
-            if (left == 0) scope.launch { if (!player.hasNextMediaItem() && !app.graph.online.value) appendOfflineMix() }
+            if (left == 0 && !app.graph.offlineList) scope.launch { if (!player.hasNextMediaItem() && !app.graph.online.value) appendOfflineMix() }
             return
         }
         val seed = player.getMediaItemAt(player.mediaItemCount - 1).mediaId
@@ -420,6 +420,11 @@ class PlaybackService : MediaSessionService() {
         if (next != null) {
             notifyOffline("You're offline — skipping songs that aren't saved")
             player.seekTo(next, 0); player.prepare(); if (resume) player.play()
+            return
+        }
+        if (graph.offlineList) {
+            // you picked this playlist offline: it ends where it ends
+            if (player.playbackState != Player.STATE_ENDED) player.pause()
             return
         }
         if (appendOfflineMix()) {

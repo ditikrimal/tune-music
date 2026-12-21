@@ -100,6 +100,35 @@ class Downloads(context: Context, private val lib: Library, private val streams:
         return fresh.size
     }
 
+    /**
+     * Downloads a whole playlist / album / Liked songs and remembers where the songs came from (Downloads and offline
+     * Home group them). Liked songs and your playlists then stay downloaded ([keepGroupsDownloaded]).
+     */
+    fun enqueueGroup(key: String, title: String, thumb: String?, tracks: List<Track>): Int {
+        lib.saveDownloadGroup(key, title, thumb, tracks.map { it.videoId })
+        return enqueue(tracks)
+    }
+
+    /** Forgets that a collection was downloaded (its songs stay unless removed). */
+    fun forgetGroup(key: String) { lib.removeDownloadGroup(key); _version.value++ }
+
+    /** Downloaded Liked songs / playlists: fetch songs added since (here or synced). Removed downloads aren't fetched again. */
+    fun keepGroupsDownloaded(): Int {
+        val groups = lib.downloadGroups().filter { DownloadGroups.isLive(it.key) }
+        if (groups.isEmpty()) return 0
+        val added = DownloadGroups.added(groups.map { it.key }, { key ->
+            if (key == DownloadGroups.LIKED) lib.liked()
+            else DownloadGroups.playlistUid(key)?.let(lib::playlistIdByUid)?.let(lib::playlistTracks)
+        }, lib::downloadGroupSongs)
+        var n = 0
+        for ((key, tracks) in added) {
+            val g = groups.first { it.key == key }
+            lib.saveDownloadGroup(key, g.title, g.thumbnail, tracks.map { it.videoId }, g.addedAt)
+            n += enqueue(tracks)
+        }
+        return n
+    }
+
     fun remove(ids: kotlin.collections.Collection<String>) {
         for (id in ids) {
             synchronized(queue) { queue.removeAll { it.track.videoId == id } }

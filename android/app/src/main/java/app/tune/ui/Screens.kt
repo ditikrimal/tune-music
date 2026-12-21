@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import app.tune.data.DownloadGroups
+import app.tune.data.OfflineGroup
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -156,13 +159,15 @@ fun OfflinePill() {
     }
 }
 
-/** Offline, Home becomes your downloads. */
+/** Offline, Home becomes your library with only what plays without internet: Downloads, Liked songs, your playlists. */
 @Composable
 fun OfflineHome() {
     val app = LocalApp.current
     val c = LocalTune.current
     val v by app.graph.downloads.version.collectAsState()
+    val lv by app.graph.library.version.collectAsState()
     val tracks = remember(v) { app.graph.offlineTracks() }
+    val groups = remember(v, lv, tracks) { app.graph.library.groupOffline(tracks) }
     val ui by app.player.ui.collectAsState()
     Column(Modifier.padding(16.dp)) {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.card).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -170,13 +175,40 @@ fun OfflineHome() {
             Column(Modifier.padding(start = 14.dp)) {
                 Text("You're offline", style = Type.bodyStrong, color = c.text)
                 Text(if (tracks.isEmpty()) "Nothing is saved yet. On Wi-Fi, Smart downloads saves the songs you play most; you can also download playlists."
-                     else "${tracks.size} songs ready without internet: your downloads, smart downloads and songs you played recently.",
+                     else "${tracks.size} songs ready without internet.",
                      style = Type.caption, color = c.subtle)
             }
         }
         if (tracks.isNotEmpty()) {
-            PlayButtons(onPlay = { app.playList(tracks, 0) }, onShuffle = { app.playList(tracks, 0, shuffle = true) }, title = "Ready offline")
+            Text("Your library", style = Type.section, color = c.text, modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))
+            OfflineShelfRow(null, Ico.Download, "Downloads", "${tracks.size} songs") { app.nav.navigate("downloads") }
+            for (g in groups) OfflineShelfRow(if (g.isLiked) null else g.thumbnail, if (g.isLiked) Ico.Heart else null, g.title, "${g.tracks.size} songs") {
+                val uid = DownloadGroups.playlistUid(g.key)
+                val pid = uid?.let(app.graph.library::playlistIdByUid)
+                when {
+                    g.isLiked -> app.nav.navigate("liked")
+                    pid != null -> app.nav.navigate("local/$pid")
+                    else -> app.nav.navigate("offline/${android.net.Uri.encode(g.key)}")
+                }
+            }
+            PlayButtons(onPlay = { app.playList(tracks, 0) }, onShuffle = { app.playList(tracks, 0, shuffle = true) }, title = "All downloads")
             tracks.forEachIndexed { i, t -> TrackRow(t, isCurrent = ui.track?.videoId == t.videoId) { app.playList(tracks, i) } }
+        }
+    }
+}
+
+/** A row on offline Home, like Your Library's: art (or an icon tile), title, song count. */
+@Composable
+private fun OfflineShelfRow(art: String?, icon: androidx.compose.ui.graphics.vector.ImageVector?, title: String, subtitle: String, onClick: () -> Unit) {
+    val c = LocalTune.current
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (icon != null) Box(Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(c.card), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = c.accentText, modifier = Modifier.size(26.dp))
+        } else Art(art, 56.dp, corner = 8.dp)
+        Column(Modifier.padding(start = 14.dp)) {
+            Text(title, style = Type.bodyStrong, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = Type.caption, color = c.subtle)
         }
     }
 }
@@ -503,7 +535,7 @@ private fun LibraryEntry(icon: androidx.compose.ui.graphics.vector.ImageVector, 
 
 // ============================== Album / playlist / liked / downloads ==============================
 
-enum class CollectionKind { Album, YtPlaylist, Liked, Local, Downloads, History }
+enum class CollectionKind { Album, YtPlaylist, Liked, Local, Downloads, History, OfflineGroup }
 
 @Composable
 fun CollectionScreen(kind: CollectionKind, id: String) {
@@ -516,13 +548,21 @@ fun CollectionScreen(kind: CollectionKind, id: String) {
     val vm: Loader<Collection> = viewModel(key = "$kind/$id")
     val remoteState by vm.state.collectAsState()
     if (remote) LaunchedEffect(id) { vm.load { if (kind == CollectionKind.Album) app.graph.yt.album(id) else app.graph.yt.playlist(id) } }
-    val local: Collection? = if (remote) null else remember(version, dv) {
-        when (kind) {
+    val online by app.graph.online.collectAsState()
+    var group by remember(kind) { mutableStateOf(DownloadGroups.ALL) }
+    /** The page, its Downloads chips, and (offline view of a playlist) shown index -> position in the whole playlist. */
+    val view: Triple<Collection, List<OfflineGroup>, List<Int>?>? = if (remote) null else remember(version, dv, online, group) {
+        val whole = when (kind) {
             CollectionKind.Liked -> app.graph.library.liked().let { Collection("Liked songs", "${it.size} songs", null, it) }
             CollectionKind.Downloads -> app.graph.downloads.downloaded().let {
                 val smart = app.graph.downloads.smartIds().count { id -> app.graph.downloads.localFile(id) != null }
                 Collection("Downloads", "${it.size} songs · ${app.graph.downloads.downloadedBytes() / (1 shl 20)} MB" +
                     (if (smart > 0) " · $smart picked by Smart downloads" else ""), null, it)
+            }
+            CollectionKind.OfflineGroup -> {
+                val all = app.graph.offlineTracks()
+                val g = app.graph.library.groupOffline(all).firstOrNull { it.key == id }
+                Collection(g?.title ?: "Downloaded", "${g?.tracks?.size ?: 0} songs downloaded", g?.thumbnail, g?.tracks.orEmpty())
             }
             else -> {
                 val p = app.graph.library.playlists().firstOrNull { it.id.toString() == id }
@@ -530,7 +570,25 @@ fun CollectionScreen(kind: CollectionKind, id: String) {
                 Collection(p?.name ?: "Playlist", "${t.size} songs", p?.thumbnail, t)
             }
         }
+        when {
+            kind == CollectionKind.Downloads -> {
+                // by playlist / album: chips pick one, "All" shows everything
+                val groups = app.graph.library.groupOffline(whole.tracks)
+                Triple(whole.copy(tracks = DownloadGroups.pick(whole.tracks, groups, group)), groups, null)
+            }
+            !online && (kind == CollectionKind.Liked || kind == CollectionKind.Local) -> {
+                // offline, your playlists look like themselves with just the songs that play without internet
+                val keep = whole.tracks.withIndex().filter { app.graph.isAvailableOffline(it.value.videoId) }
+                if (keep.size == whole.tracks.size) Triple(whole, emptyList(), null)
+                else Triple(whole.copy(subtitle = "${keep.size} of ${whole.tracks.size} songs downloaded", tracks = keep.map { it.value }),
+                    emptyList(), keep.map { it.index })
+            }
+            else -> Triple(whole, emptyList(), null)
+        }
     }
+    val local = view?.first
+    val chips = view?.second.orEmpty()
+    val positions = view?.third
     val col = local ?: remoteState?.getOrNull()
     var menu by remember { mutableStateOf(false) }
     val selection = remember(kind, id) { SongSelection() }
@@ -568,14 +626,16 @@ fun CollectionScreen(kind: CollectionKind, id: String) {
                 } else col.subtitle?.let { Text(it, style = Type.caption, color = c.subtle, modifier = Modifier.fillMaxWidth().padding(top = 4.dp), maxLines = 2) }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     PlayButtons(onPlay = { app.playList(col.tracks, 0) }, onShuffle = { app.playList(col.tracks, 0, shuffle = true) }) {
-                        if (kind != CollectionKind.Downloads && col.tracks.isNotEmpty()) {
+                        if (kind != CollectionKind.Downloads && kind != CollectionKind.OfflineGroup && positions == null && col.tracks.isNotEmpty()) {
                             val states = remember(dv, col.tracks) { col.tracks.map { app.graph.downloads.stateOf(it.videoId) } }
                             val all = states.all { it != DownloadState.None }
                             val any = states.any { it != DownloadState.None }
                             // download-only: pressing again after adding songs fetches just the new ones
                             IconBtn(if (all) Ico.DownloadDone else Ico.Download, if (all) "Downloaded" else "Download",
                                 tint = if (any) c.accentText else c.subtle, size = 26.dp, box = 52.dp) {
-                                if (all) app.graph.toast("Everything here is downloaded") else app.download(col.tracks)
+                                val key = downloadGroupKey(app.graph.library, kind, id)
+                                if (all && (key == null || app.graph.library.hasDownloadGroup(key))) app.graph.toast("Everything here is downloaded")
+                                else app.downloadCollection(key, col.title, col.thumbnail ?: col.tracks.firstOrNull()?.thumbnail, col.tracks)
                             }
                             IconBtn(Ico.More, "More options", size = 26.dp, box = 52.dp) {
                                 app.collectionMenuFor = CollectionTarget(kind, id, col.title, col.subtitle, col.thumbnail ?: col.tracks.firstOrNull()?.thumbnail)
@@ -592,6 +652,14 @@ fun CollectionScreen(kind: CollectionKind, id: String) {
                         if (col.tracks.isNotEmpty()) IconBtn(Ico.SelectAll, "Select songs", size = 24.dp, box = 52.dp) { selection.active = true }
                     }
                 }
+            }
+        }
+        if (kind == CollectionKind.Downloads && chips.isNotEmpty()) item {
+            val all = remember(dv) { app.graph.downloads.downloaded().size }
+            androidx.compose.foundation.lazy.LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+                item { GroupChip("All", all, group == DownloadGroups.ALL || chips.none { it.key == group }) { group = DownloadGroups.ALL } }
+                items(chips.size) { i -> val g = chips[i]; GroupChip(g.title, g.tracks.size, group == g.key) { group = g.key } }
             }
         }
         // how far along this playlist/album's downloads are
@@ -612,7 +680,8 @@ fun CollectionScreen(kind: CollectionKind, id: String) {
             }
         }
         if (kind == CollectionKind.Downloads) item { DownloadQueueCard() }
-        if (col.tracks.isEmpty()) item {
+        if (col.tracks.isEmpty() && positions != null) item { Message("None of these songs are downloaded. Back online, tap the download button to keep them on your phone.") }
+        else if (col.tracks.isEmpty()) item {
             Message(when (kind) {
                 CollectionKind.Liked -> "Songs you like will appear here. Tap ♡ on any song."
                 CollectionKind.Downloads -> "Songs you download play without internet. Use the download button on a playlist or album, or ⋯ → Download on a song."
@@ -626,7 +695,7 @@ fun CollectionScreen(kind: CollectionKind, id: String) {
                 val removeLabel = when (kind) { CollectionKind.Local -> "Remove from playlist"; CollectionKind.Liked -> "Remove from Liked songs"; else -> null }
                 SelectionBar(selection, col.tracks.size, selectionActions(app, { selection.tracks(col.tracks) }, { selection.close() }, removeLabel,
                     remove = when (kind) {
-                        CollectionKind.Local -> { -> selection.chosen.sortedDescending().forEach { app.graph.library.removeFromPlaylist(id.toLong(), it) }
+                        CollectionKind.Local -> { -> selection.chosen.map { positions?.getOrNull(it) ?: it }.sortedDescending().forEach { app.graph.library.removeFromPlaylist(id.toLong(), it) }
                             app.graph.toast("Removed ${selection.chosen.size} songs") }
                         CollectionKind.Liked -> { -> selection.tracks(col.tracks).forEach { app.graph.library.setLiked(it, false) }
                             app.graph.toast("Removed ${selection.chosen.size} songs from Liked songs") }
@@ -637,7 +706,7 @@ fun CollectionScreen(kind: CollectionKind, id: String) {
         itemsIndexed(col.tracks, key = { i, t -> "$i${t.videoId}" }) { i, t ->
             Box(Modifier.padding(horizontal = 8.dp)) {
                 TrackRow(t, number = if (kind == CollectionKind.Album) i + 1 else null, isCurrent = ui.track?.videoId == t.videoId,
-                    playlistId = if (kind == CollectionKind.Local) id.toLong() else null, playlistIndex = i,
+                    playlistId = if (kind == CollectionKind.Local) id.toLong() else null, playlistIndex = positions?.getOrNull(i) ?: i,
                     selecting = selection.active, selected = i in selection.chosen, onToggle = { selection.toggle(i) }) { app.playList(col.tracks, i) }
             }
         }
@@ -645,6 +714,18 @@ fun CollectionScreen(kind: CollectionKind, id: String) {
     if (renaming && local != null) NameDialog("Rename playlist", local.title, ok = "Save") { name ->
         renaming = false
         if (name != null) app.graph.library.renamePlaylist(id.toLong(), name)
+    }
+}
+
+/** A chip on Downloads: All / Liked songs / a playlist / album, with its song count. */
+@Composable
+fun GroupChip(name: String, count: Int, on: Boolean, onClick: () -> Unit) {
+    val c = LocalTune.current
+    Row(Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) c.accent else c.card).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(name, style = Type.caption, color = if (on) c.onAccent else c.text, fontWeight = FontWeight.SemiBold, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
+        Text("$count", style = Type.caption, color = (if (on) c.onAccent else c.subtle).copy(alpha = 0.75f), modifier = Modifier.padding(start = 6.dp))
     }
 }
 

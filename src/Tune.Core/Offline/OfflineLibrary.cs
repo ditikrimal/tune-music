@@ -10,7 +10,11 @@ public sealed class OfflineLibrary(DownloadManager downloads, AudioCache cache, 
 
     public string? LocalPath(string videoId) => downloads.LocalPath(videoId) ?? cache.LocalPath(videoId);
 
-    public IReadOnlyList<Track> PlayableTracks()
+    /// <summary>What the offline mix plays from when the internet drops mid-queue: everything saved.</summary>
+    public IReadOnlyList<Track> PlayableTracks() => AllPlayable();
+
+    /// <summary>Every song that plays without internet.</summary>
+    public IReadOnlyList<Track> AllPlayable()
     {
         var saved = downloads.DownloadedTracks();
         var have = saved.Select(t => t.VideoId).ToHashSet();

@@ -152,11 +152,15 @@ public sealed class PlaybackService
             Notice?.Invoke("You're offline — playing the downloaded songs");
             index = local[0];
         }
+        // a playlist started offline plays through itself only (no mix of other downloads at its end)
+        _offlineList = IsOffline;
         Queue.StartList(list, index);
         Interlocked.Increment(ref _queueEpoch);
         if (_vibe is not null) _vibe.Tuning = null;
         return PlayCurrentAsync(TimeSpan.Zero, resetTrackState: true);
     }
+
+    private volatile bool _offlineList;
 
     public Task PlayRadioAsync(Track seed)
     {
@@ -411,6 +415,11 @@ public sealed class PlaybackService
                 return;
             }
         }
+        if (_offlineList)
+        {
+            Stop(); // you picked this playlist offline: it ends where it ends (repeat loops it)
+            return;
+        }
         var downloads = _offline!.PlayableTracks();
         if (downloads.Count == 0)
         {
@@ -419,6 +428,7 @@ public sealed class PlaybackService
             return;
         }
         Notice?.Invoke("You're offline — playing your downloads");
+        _offlineList = true;
         Queue.StartList(downloads, Queue.Shuffle ? Random.Shared.Next(downloads.Count) : 0);
         Interlocked.Increment(ref _queueEpoch);
         await PlayCurrentAsync(TimeSpan.Zero, resetTrackState: true).ConfigureAwait(false);

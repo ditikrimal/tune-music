@@ -253,7 +253,7 @@ public partial class Views : ResourceDictionary
         if (!c.IsDownloads && !c.AllDownloaded && c.Tracks.Count > 0)
             menu.Items.Add(Item(c.AnyDownloaded ? "Download the new songs" : "Download", () => c.ToggleDownloadAllCommand.Execute(null), "IcoDownload"));
         if (c.AnyDownloaded)
-            menu.Items.Add(Item(c.IsDownloads ? "Remove all downloads" : "Remove downloads", c.RemoveAllDownloads, "IcoDownloadDone", accent: true));
+            menu.Items.Add(Item(c.IsDownloads ? (c.GroupName is { } g ? $"Remove downloads of {g}" : "Remove all downloads") : "Remove downloads", c.RemoveAllDownloads, "IcoDownloadDone", accent: true));
         if (menu.Items.Count > 0) menu.IsOpen = true;
     }
 
