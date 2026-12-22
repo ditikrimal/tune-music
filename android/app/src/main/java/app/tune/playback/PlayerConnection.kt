@@ -76,6 +76,12 @@ class PlayerConnection(context: Context) {
         c.prepare(); c.play()
     }
 
+    /** "Play …" from an assistant that opened Tune for it. */
+    fun playSearch(said: String) = run { c ->
+        c.setMediaItem(MediaItem.Builder().setRequestMetadata(MediaItem.RequestMetadata.Builder().setSearchQuery(said).build()).build())
+        c.prepare(); c.play()
+    }
+
     /** One song; the service appends radio for it right away (fewer than 3 songs left). */
     fun playRadio(track: Track) = playList(listOf(track), 0)
 

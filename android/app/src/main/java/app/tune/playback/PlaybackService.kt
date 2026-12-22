@@ -116,7 +116,13 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(sources))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(sources).setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
+                // YouTube refused this link (403): asking again with the same one took 4 s and never helped. Fail at once,
+                // and onPlayerError fetches a fresh link.
+                override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+                    if (generateSequence(info.exception as Throwable) { it.cause }.take(8).any { it is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException && it.responseCode in setOf(403, 410) })
+                        C.TIME_UNSET else super.getRetryDelayMsFor(info)
+            }))
             .setLoadControl(loadControl)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true) // pause when headphones are unplugged
@@ -149,6 +155,32 @@ class PlaybackService : MediaSessionService() {
             .setCallback(object : MediaSession.Callback {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo) =
                     MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
+
+                /** "Play …" from an assistant (a media session's play-from-search): find the songs, then Media3 plays them. */
+                override fun onSetMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo, items: List<MediaItem>,
+                                             startIndex: Int, startPositionMs: Long): com.google.common.util.concurrent.ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                    val query = items.singleOrNull()?.requestMetadata?.searchQuery ?: return super.onSetMediaItems(session, controller, items, startIndex, startPositionMs)
+                    val f = com.google.common.util.concurrent.SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                    val queue = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+                    val at = player.currentMediaItemIndex; val pos = player.currentPosition
+                    scope.launch {
+                        suspend fun look() = runCatching { app.graph.playSearch(query) }.onFailure { Log.w("Tune", "Play search failed: $it") }
+                        // Once more on a connection that is just waking up; still failing is "nothing found", not "carry on".
+                        val r = look().let { if (it.isSuccess) it else { delay(1_200); look() } }
+                        val found = r.getOrElse { emptyList() }
+                        Log.i("Tune", "Play search: ${found?.size ?: "carry on"}")
+                        when {
+                            !found.isNullOrEmpty() -> {
+                                app.graph.offlineList = !app.graph.online.value
+                                f.set(MediaSession.MediaItemsWithStartPosition(found.map { it.toMediaItem() }, 0, 0))
+                            }
+                            // "Play" with nothing named: the queue goes on where it was.
+                            found == null && queue.isNotEmpty() -> f.set(MediaSession.MediaItemsWithStartPosition(queue, at, pos))
+                            else -> f.setException(IllegalStateException("nothing found"))
+                        }
+                    }
+                    return f
+                }
             })
             .build()
         restoreSession()

@@ -66,6 +66,13 @@ class Graph(context: Context) {
     @Volatile var offlineList = false
 
     /** Playable without internet: downloaded, or fully in the streaming cache. */
+    /** The songs for "play …" ([app.tune.data.PlaySearch]); null = nothing named, carry on with the queue; empty = nothing found. */
+    suspend fun playSearch(said: String): List<app.tune.data.Track>? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val w = app.tune.data.PlaySearch.wanted(said, library.playlists().map { it.name })
+        if (w == app.tune.data.PlaySearch.Resume) null
+        else app.tune.data.PlaySearch.songs(w, library, yt, online.value, ::isAvailableOffline).take(300)
+    }
+
     fun isAvailableOffline(videoId: String) = downloads.localFile(videoId) != null || streamCache.isFullyCached(videoId)
 
     /** Songs Tune knows about that can play offline (downloads + cached songs from history and likes). */

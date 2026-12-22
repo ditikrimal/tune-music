@@ -89,6 +89,15 @@ class MainActivity : ComponentActivity() {
         (application as TuneApp).graph.account?.syncSoon()
     }
 
+    private var player: PlayerConnection? = null
+
+    /** "Play … " sent to Tune by an assistant. */
+    private fun playSearch(i: android.content.Intent?) {
+        if (i?.action == android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) player?.playSearch(i.getStringExtra(android.app.SearchManager.QUERY).orEmpty())
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); setIntent(intent); playSearch(intent) }
+
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -96,7 +105,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()), navigationBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()))
         if (Build.VERSION.SDK_INT >= 33) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) // media controls in the shade
         val graph = (application as TuneApp).graph
-        val player = PlayerConnection(this)
+        val player = PlayerConnection(this).also { this.player = it }
+        if (savedInstanceState == null) playSearch(intent)
         if (graph.smart.enabled && System.currentTimeMillis() - graph.smart.lastRunMs > 12 * 3_600_000L) SmartRefreshWorker.runNow(this)
         setContent {
             var accent by remember { mutableStateOf(Accents.parse(graph.library.setting("theme.accent"))) }
